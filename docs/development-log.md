@@ -1,5 +1,10 @@
 # Context-Aware Edge Threat Detection System - Development Log
 
+## 2026-11-30 — PC11·PC12 완전 종료 Wake-on-LAN 확인
+
+PC13·PC14는 종료 상태에서 매직 패킷을 보낸 후에도 SSH로 돌아오지 않았다. PC11을 송신기로 유지하고 PC12의 절전과 복귀를 먼저 확인했다. 두 PC의 Windows 빠른 시작을 비활성화한 뒤 한 대씩 완전 종료·WoL을 시험해 각각 새 부팅 시각과 RustDesk 서비스 복귀를 확인했다. PC13·PC14의 현재 전원 상태에서는 해당 설정 변경과 검증이 남아 있다. [확인 범위](pc-wake-on-lan.md#완전-종료-후-기동-검증--2026-11-30).
+
+
 ## 2026-11-30 — PC11~14 RustDesk 배포
 
 관리자 SSH와 공식 MSI 1.5.3의 SHA-256·Authenticode를 확인하고 병렬 설치했다. LocalSystem 자동 시작, 고정 비밀번호와 직접 연결, 지정 노트북의 Tailscale 방화벽 규칙 및 네 호스트의 TCP 연결을 확인했다. 다른 PC의 PC11 유선·Tailscale 접근은 차단됐다. 실제 화면 로그인과 UAC 조작은 미검증이다. [접속 절차](pc-wake-on-lan.md#windows-화면-접속--2026-11-30).

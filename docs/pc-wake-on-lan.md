@@ -1,5 +1,12 @@
 # PC11~14 Wake-on-LAN
 
+## 완전 종료 후 기동 검증 — 2026-11-30
+
+PC11·PC12의 Windows 빠른 시작을 비활성화했다. 두 대 모두 `shutdown /s /t 0` 후 SSH가 끊긴 상태에서 서로 매직 패킷을 보내 새 부팅과 SSH·RustDesk 서비스 복귀를 확인했다. PC12는 11:06:13 KST, PC11은 11:08:00 KST에 부팅됐다. PC12의 사전 절전 시험에서는 2분 복구 타이머보다 먼저 복귀했고 기존 부팅 시각이 유지됐다. 시험용 예약 작업은 정리했다.
+
+PC13·PC14는 먼저 배정된 송신기로 패킷을 보냈을 때 오프라인 상태가 유지됐다. 현장에서 켠 뒤 빠른 시작을 끄고 한 대씩 새 부팅 시각을 확인해야 한다. 종료 후에도 유선 랜카드의 대기 전원이 필요하다. [Windows 전원 상태와 WoL](https://learn.microsoft.com/en-us/windows/win32/power/system-power-states).
+
+
 ## Windows 화면 접속 — 2026-11-30
 
 PC11~14에 관리자 SSH로 RustDesk 1.5.3을 설치했다. 네 PC에서 LocalSystem 서비스 자동 시작, 직접 연결 TCP 21118, 기기별 고정 비밀번호 설정을 확인했다. 호스트 방화벽에는 지정 노트북의 Tailscale 연결만 허용했다. [RustDesk Windows MSI 안내](https://rustdesk.com/docs/en/client/windows/msi/) · [직접 IP 설정](https://rustdesk.com/docs/en/self-host/client-configuration/advanced-settings/).
