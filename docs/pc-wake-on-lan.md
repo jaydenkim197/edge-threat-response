@@ -1,4 +1,13 @@
-# PC11~14 Wake-on-LAN
+# PC11~14 원격 접속과 Wake-on-LAN
+
+## 빠른 접속
+
+- **SSH** · Tailscale에 연결한 지정 노트북에서 `ssh pc11` ~ `ssh pc14`로 접속한다.
+- **Windows 화면** · 노트북의 `%LOCALAPPDATA%/ETR-RustDesk/RustDesk.exe`를 열고 대상의 `Tailscale IPv4:21118`을 입력한다. 대상 IP는 `ssh -G pc13 | Select-String '^hostname '`에서 확인한다. RustDesk에는 기기별 접속 비밀번호를 쓰고, Windows 로그인에는 해당 PC의 Windows 계정을 쓴다.
+- **꺼진 PC 켜기** · 같은 유선 LAN에서 켜져 있는 PC로 매직 패킷을 보낸다. 예를 들어 PC11에서 PC13을 켜려면 `ssh pc11 powershell -NoProfile -ExecutionPolicy Bypass -File C:/Class6/etr-wol/Wake-PC.ps1 pc13`을 실행한다. 대상 PC의 AC 전원과 유선 LAN 연결을 유지한다.
+- **검증 결과 · 2026-11-30 KST** · 네 대 모두 완전 종료 후 WoL 기동과 SSH 복귀를 확인했다. 사용자가 네 대 모두 RustDesk 접속, 재시작 후 Windows 로그인 화면 표시, 관리자 권한(UAC) 팝업 표시와 원격 조작을 확인했다.
+
+PC11~14는 기존 자료 확인·이관에 사용한다. [연구실 GPU 서버 운영 가이드](lab-gpu-training-plan.md#pc1114-자료-전달과-검증)
 
 ## 완전 종료 후 기동 검증 — 2026-11-30
 
@@ -11,7 +20,7 @@ PC13·PC14도 현장에서 다시 켠 뒤 빠른 시작을 비활성화했다. �
 
 PC11~14에 관리자 SSH로 RustDesk 1.5.3을 설치했다. 네 PC에서 LocalSystem 서비스 자동 시작, 직접 연결 TCP 21118, 기기별 고정 비밀번호 설정을 확인했다. 호스트 방화벽에는 지정 노트북의 Tailscale 연결만 허용했다. [RustDesk Windows MSI 안내](https://rustdesk.com/docs/en/client/windows/msi/) · [직접 IP 설정](https://rustdesk.com/docs/en/self-host/client-configuration/advanced-settings/).
 
-노트북의 `%LOCALAPPDATA%/ETR-RustDesk/RustDesk.exe`에서 접속할 PC의 Tailscale IPv4 주소를 입력한다. 아래 명령에서 `pc14`는 접속 대상에 맞춰 바꾼다. 비밀번호 파일은 만든 Windows 계정에서 열 수 있다.
+아래 명령은 노트북에 저장된 기기별 RustDesk 비밀번호를 클립보드에 복사한다. `pc14`를 접속 대상에 맞춰 바꾼다. 비밀번호 파일은 만든 Windows 계정에서 열 수 있다.
 
 ```powershell
 $entry = Import-Clixml (Join-Path $env:LOCALAPPDATA 'ETR-RustDesk/credentials.clixml') |
@@ -19,7 +28,7 @@ $entry = Import-Clixml (Join-Path $env:LOCALAPPDATA 'ETR-RustDesk/credentials.cl
 Set-Clipboard -Value ($entry.GetNetworkCredential().Password)
 ```
 
-노트북에서 네 호스트에 TCP 연결을 확인했다. 별도 PC의 PC11 유선 LAN·Tailscale TCP 연결은 차단됐다. RustDesk 화면 로그인과 UAC 조작은 실제 화면 세션에서 확인할 항목이다.
+노트북에서 네 호스트에 TCP 연결을 확인했다. 별도 PC의 PC11 유선 LAN·Tailscale TCP 연결은 차단됐다.
 
 
 각 PC의 `C:/Class6/etr-wol/Wake-PC.ps1`로 다른 세 대를 깨울 수 있다. 노트북에서는 켜져 있는 PC에 기존 Tailscale SSH로 명령을 보내면 된다. 예를 들어 PC11에서 PC14를 깨우려면 다음을 실행한다.
@@ -34,4 +43,4 @@ ssh pc11 powershell -NoProfile -ExecutionPolicy Bypass -File C:/Class6/etr-wol/W
 
 2026-11-26 확인 결과, 네 대 모두 Windows의 `wake_armed` 목록에 유선 랜카드가 있었으며 Magic Packet과 드라이버의 Shutdown Wake-on-LAN이 활성화되어 있었다. SSH와 Tailscale 서비스는 자동 시작으로 확인했고, PC14의 Tailscale 무인 실행을 활성화했다. [Tailscale 무인 실행 문서](https://tailscale.com/docs/how-to/run-unattended).
 
-네 PC에서 PktMon으로 유선 패킷을 수집해 12개 방향 모두에서 수신 PC의 MAC과 일치하는 102바이트 매직 패킷을 확인했다. 운영 중인 장비의 절전·종료·재부팅은 실행하지 않았으므로 실제 전원 전이는 미검증이다. 네 대 모두 기존 Fast Startup 설정을 유지했다. 절전 복귀와 달리 완전 종료 뒤 기동은 BIOS/UEFI·랜카드 대기 전원에 따라 달라진다. AC 전원 차단 시에는 LAN으로 켤 수 없다. [Microsoft 전원 상태와 WoL 설명](https://learn.microsoft.com/en-us/windows/win32/power/system-power-states).
+2026-11-26에는 PktMon으로 유선 패킷을 수집해 12개 방향 모두에서 수신 PC의 MAC과 일치하는 102바이트 매직 패킷을 확인했다. 이때는 Fast Startup 설정을 유지하고 패킷 전달만 시험했다. 완전 종료 뒤 기동은 BIOS/UEFI·랜카드 대기 전원에 따라 달라진다. AC 전원 차단 시에는 LAN으로 켤 수 없다. [Microsoft 전원 상태와 WoL 설명](https://learn.microsoft.com/en-us/windows/win32/power/system-power-states).

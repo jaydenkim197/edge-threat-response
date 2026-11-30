@@ -1,5 +1,9 @@
 # Context-Aware Edge Threat Detection System - Development Log
 
+## 2026-11-30 — PC11~14 RustDesk 로그인 화면 및 UAC 확인
+
+사용자가 네 대 모두 RustDesk로 연결해 재시작 후 Windows 로그인 화면을 확인했다. 관리자 권한 팝업이 보이고 원격 입력이 전달되는 것도 확인했다. SSH·RustDesk·WoL 사용법과 확인 결과를 [원격 접속 가이드](pc-wake-on-lan.md#빠른-접속)에 정리했다.
+
 ## 2026-11-30 — PC13·PC14 완전 종료 Wake-on-LAN 확인
 
 사용자가 현장에서 전원을 켠 뒤 PC13·PC14의 빠른 시작을 껐다. 완전 종료와 SSH 연결 해제를 확인하고 지정한 송신기 PC11→PC13, PC12→PC14로 각각 깨웠다. 새 부팅 시각, SSH 복귀, 빠른 시작 비활성화 유지, RustDesk 실행 상태를 확인했다. PC13 검수 사이트도 부팅 직후의 502에서 자동 복구되어 HTTP 200을 반환했다. 이 결과로 PC11~14 네 대 모두에서 완전 종료 후 WoL 기동을 확인했다. [노드별 결과](pc-wake-on-lan.md#완전-종료-후-기동-검증--2026-11-30).
