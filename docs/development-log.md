@@ -2,7 +2,7 @@
 
 ## 2026-11-26 — PC11~14 상호 Wake-on-LAN 설치
 
-네 PC의 실제 유선 서브넷, 드라이버의 Magic Packet·Shutdown Wake-on-LAN과 Windows `wake_armed` 상태를 확인했다. 별도 의존성 없이 PowerShell을 사용하고 각 PC에 다른 세 대를 깨울 수 있는 명령을 설치했다. PktMon 캡처에서 각 송신 IP와 대상 MAC을 포함한 UDP payload를 비교해 12개 방향의 수신을 검증했다. PC14 Tailscale 무인 실행 설정을 활성화하고 SSH 재접속을 확인했다. 실제 절전·종료 후 기동 검증은 남아 있다. [실행 명령과 검증 범위](pc-wake-on-lan.md).
+네 PC 간 12개 방향에서 Wake-on-LAN 패킷 수신을 확인했다. 이 시점에는 실제 절전·종료 후 기동 검증이 남아 있었다.
 
 ## 2026-11-25 — P430 타일·백본 비교 네 건 결과 확인
 
