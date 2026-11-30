@@ -1,5 +1,7 @@
 # CUDA / Colab Training Handoff
 
+2026-11-30 기준 신규 학습·평가는 `lab-gpu`에서 수행한다. 실행 환경, 고정 입력, 기존 학습 파일은 [연구실 서버 파일 경로](lab-gpu-training-plan.md#연구실-서버-파일-경로)를 참조한다. 아래 Windows·Colab 명령은 당시 실행 환경과 재현 절차다.
+
 <!-- docs-refresh-20261106:begin -->
 ## 현재 사용 경로 — 2026-11-06
 

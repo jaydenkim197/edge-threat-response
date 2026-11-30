@@ -10,7 +10,7 @@
 
 - 기준 개발 작업공간은 상위 수업 폴더의 `03_개발_GitHub`이다. 작업 시작 전 `git pull --ff-only`를 실행하고, 완료·검증된 의도적 변경은 commit 후 원격 `main`까지 push한다. 상위 폴더의 회의록·제출물·팀원 자료는 저장소 밖에 둔다.
 - material task 시작 전 `docs/project-plan.md`, `docs/mvp-research-specification.md`, `docs/open-decisions.md`, `docs/architecture.md`, `docs/verification.md`, `docs/development-log.md`와 관련 코드를 확인한다. dataset·model 작업은 `docs/model-data-plan.md`도 확인한다.
-- 연구실 GPU 서버에 접속하거나 학습을 배정하기 전에 [프로젝트 인프라 운영 가이드](docs/lab-gpu-training-plan.md)를 읽는다. 문서의 SSH 명령으로 접속을 확인하고, 허용 GPU의 UUID·점유 상태와 데이터 반입 범위를 확인한 뒤 작업한다. 인증은 접속 호스트의 기존 로컬 SSH 설정과 Agent를 사용한다.
+- 연구실 GPU 서버에 접속하거나 학습을 배정하기 전에 [프로젝트 인프라 운영 가이드](docs/lab-gpu-training-plan.md)를 읽는다. 문서의 SSH 명령으로 접속을 확인하고, 허용 GPU의 UUID·점유 상태와 데이터 반입 범위를 확인한 뒤 작업한다. 인증은 접속 호스트의 기존 로컬 SSH 설정과 Agent를 사용한다. 학습 입력·체크포인트·실행 로그·이관본은 [연구실 서버 파일 경로](docs/lab-gpu-training-plan.md#연구실-서버-파일-경로)에서 찾는다.
 - 2026-11-28 사용자 결정에 따라 PC11~14에는 새 학습·평가 작업을 배정하지 않는다. 해당 PC에 접속할 때는 기존 학습 자료를 보존해 연구실 서버로 이관하기 위한 [운영 가이드](docs/lab-gpu-training-plan.md#pc1114-자료-전달과-검증)를 따른다. 신규 작업은 [Track A·B·C 통합 실행 계획](docs/training-resource-schedule.md)에 따라 연구실 서버의 가용 GPU에 배정한다. A=YOLO 최적화, B=대안 탐지, C=Holding/HOI·시스템 검증이다. 검증된 동시 부하 상한과 GPU별 잠금을 적용하고 다른 사용자의 실행 및 기존 작업의 로그·설정·체크포인트를 보존한다.
 - P430 후속 실험의 실시간 상태는 [야간 큐 운영 문서](docs/p430-overnight-queue.md)에 있는 노드별 완료 영수증과 집계 파일을 확인한다. 이미 실행 중인 원래 작업은 큐 외부에서 중복 실행하지 않는다.
 - P430 자율 연구 Goal로 착수하거나 재개할 때 [자율 연구 실행 계획](docs/autonomous-research-plan.md)의 평가·승격·종료 기준과 재개 절차를 확인한다.
@@ -19,7 +19,7 @@
 - `PROPOSAL`을 팀 결정 없이 `DECISION`으로 바꾸지 않는다.
 - 신규 시스템의 계획 기준은 Jetson Orin Nano Developer Kit와 JetPack 7.2.1/L4T 39.2.1이다. 실제 검증 보드는 L4T 39.2.0 native이며 이 차이를 기록하고 정식 환경은 별도로 동결한다. 계획에 맞추려고 OS·런타임을 자동 업그레이드하지 않는다. 실제 보드에서 확인하지 않은 드라이버·모델 런타임·GPIO·카메라 동작은 `VERIFIED`로 표기하지 않는다.
 - 기존 Jetson Nano 4GB와 JetPack 4 계열 코드는 legacy baseline으로 격리한다. 신규 공통 로직을 Python 3.6이나 구형 CUDA 제약에 맞추지 않는다.
-- 데이터셋은 제공 라벨로 knife 이미지·해당 bbox를 자동 추출하고 코드로 무결성·좌표·중복·분할을 검사하는 방식을 기본으로 한다. 대량 브라우저 순회·AI 이미지별 판정을 기본 절차로 삼지 않는다. 별도 장면·라벨 품질 판단이 필요하면 후보 팩을 검수 사이트 담당에게 넘기고 공통 두 질문으로 사람 검수를 받는다. 기존 RAW 예비 사용 허용은 유지하며 검수 대기를 일괄 학습 차단 조건으로 추가하지 않는다. 이 원칙은 출처 조건·source별 class 의미·보호 평가 그룹 검사를 생략하거나 새 recipe를 자동 승인한다는 뜻이 아니다.
+- 데이터셋은 제공 라벨로 knife 이미지·해당 bbox를 자동 추출하고 코드로 무결성·좌표·중복·분할을 검사하는 방식을 기본으로 한다. 대량 브라우저 순회·AI 이미지별 판정을 기본 절차로 삼지 않는다. 별도 장면·라벨 품질 판단이 필요하면 공통 검수 양식으로 사람 검수를 받는다. 종료된 검수 사이트의 보관본은 연구실 서버에서 오프라인으로 조회한다. 기존 RAW 예비 사용 허용은 유지하며 검수 대기를 일괄 학습 차단 조건으로 추가하지 않는다. 이 원칙은 출처 조건·source별 class 의미·보호 평가 그룹 검사를 생략하거나 새 recipe를 자동 승인한다는 뜻이 아니다.
 - legacy dataset의 raw class ID는 신규 canonical ID로 추정하지 않는다. source-specific class map을 명시하고, 동일 source/session group을 train과 test에 나누지 않는다.
 - 논문 평가 방법이 없거나 11월20일 모델·설정 동결/11월30일 개발·평가 마감을 위협하는 기능을 필수 범위에 임의로 추가하지 않는다. 10월31일은 대체된 과거 목표다.
 - 기존 MIDAS 결과를 신규 시스템의 검증 결과처럼 사용하지 않는다.
@@ -35,7 +35,7 @@
 작업 완료 전 다음을 수행한다.
 
 1. material change는 `development-log`에 기록하고, 결정·구조·검증·사용법이 실제로 바뀐 관련 문서만 갱신한다. 전체 문서를 매번 기계적으로 수정하지 않는다.
-   - 2026-11-19 사용자 결정: 검수 사이트의 수정·배포 검증이 끝나면 변경 이유·검증·배포 결과를 기록하고 원격 `main`까지 push한다. 데이터 검수의 진행·완료·판정 수정은 개인정보 없는 집계와 DB 테이블 건수/해시를 `reports/datasets/team-review-status/`에 갱신한다. 조회 시각(KST), 데이터/배치 식별자, 저장·미저장·제외·보류 수량과 남은 작업을 구분한다. 원본 영상/이미지, 검수자 식별자·메모, DB/config·접속 정보는 PC13에 보존하며 Git에 넣지 않는다. 판정 저장 완료를 학습 승인이나 Holding 정답 확보로 승격하지 않는다. 세부 절차는 `docs/documentation-governance.md`의 검수 기록 동기화 규칙을 따른다.
+   - 2026-11-19 사용자 결정: 검수 사이트의 수정·배포 검증이 끝나면 변경 이유·검증·배포 결과를 기록하고 원격 `main`까지 push한다. 데이터 검수의 진행·완료·판정 수정은 개인정보 없는 집계와 DB 테이블 건수/해시를 `reports/datasets/team-review-status/`에 갱신한다. 조회 시각(KST), 데이터/배치 식별자, 저장·미저장·제외·보류 수량과 남은 작업을 구분한다. 검수 이미지, 검수자 식별자·메모, DB/config는 2026-11-30 운영 종료 이후 연구실 서버의 비공개 오프라인 보관 경로를 따른다. 원본 영상, 접속 정보와 비공개 검수 자료는 Git에 넣지 않는다. 판정 저장 완료를 학습 승인이나 Holding 정답 확보로 승격하지 않는다. 세부 절차는 `docs/documentation-governance.md`의 검수 기록 동기화 규칙을 따른다.
 2. `IMPLEMENTED`, `VERIFIED`, `PLANNED`, `BLOCKED` 상태를 정확히 구분한다.
 3. 가능한 비파괴적 검증을 실행하고 환경·명령·결과·한계를 기록한다.
 4. `git diff --check`, `git status`로 변경 범위를 확인한다.

@@ -1,5 +1,37 @@
 # 프로젝트 인프라 — 연구실 GPU 서버 운영 가이드
 
+## 연구실 서버 파일 경로
+
+2026-11-30 KST · 신규 학습·개발 평가와 이관한 실험 자료는 `lab-gpu`에서 조회한다. 아래 `~/`는 연구실 서버의 접속 계정 홈이다. 이 절을 현재 경로의 기준으로 사용한다.
+
+| 자료 | 현재 위치 및 조회 방법 |
+| --- | --- |
+| 연구실 학습 작업·GPU 잠금 | `~/etr-training/`. 기존 병렬 작업 폴더와 공용 `locks/`를 사용한다. |
+| 야간 큐 상태·실행 결과 | `~/etr-p430-overnight-20261126/status.json`, 같은 폴더의 `jobs/<실험 ID>/`. 시도별 명세·로그·종료 영수증과 `work.json`의 출력 위치를 확인한다. |
+| 2차 최적화 코드·환경 | `~/etr-training/phase2-incoming/phase2-code/` 및 `~/etr-gpu-benchmark-20261126/.venv/`. 대안 모델 환경과 증거는 `~/etr-alt04-20261127/`에 있다. |
+| P430 개발 릴리스 | `~/etr-training/phase2-incoming/phase2-data/`. `development-receipt.json`과 `runs/p430-site-20261124-v1/{plan.json,protection.json,tiles/}`에서 실행 범위와 고정 분할을 확인한다. |
+| P430 자체 촬영 중앙 크롭 | 개발 릴리스의 `runs/p430-t1-20261120-v1/dataset/`에 1,739쌍과 명세가 있다. 시간 경계 완충 162쌍은 `~/etr-training/pc-retirement-20261128/p430-development/pc12/dataset/`에 별도 보관한다. 두 경로의 이미지 이름 교차는 0건이다. |
+| M2·검수 외부 CCTV 개발 입력 | 개발 릴리스의 `data/processed/m2-real-20261107-v1/`와 `data/processed/s1-video-reviewed-20261114-v1/`에 각각 학습용 11,884쌍과 1,135쌍이 있다. |
+| PC11~14 모델·결과·승인 자료 | `~/etr-training/pc-retirement-20261128/`. `supplement/<node>/`, `site-development/<node>/`, `pc12/`, `pc14/`, `checkpoints/pc14/`, `pc13-historical-work/pc13/` 등에서 매니페스트와 검증 영수증을 조회한다. |
+| 과거 학습 데이터 복원 | 위 보관본의 `datasets-20261130/source-training-catalog.jsonl`에서 릴리스와 각 파일 SHA를 찾고 `restore-index.json`의 SHA 키로 서버 파일을 찾는다. 이번에 인덱스 19,917개 대상 경로가 모두 존재함을 확인했다. `receipt.json`과 `unresolved.json`에 원래 해시로 복원하지 못한 RAW v2 파일 8개를 기록했다. |
+| 종료한 검수 사이트 | `~/etr-review-migration-20261130/`. `final-offline-snapshot/verification.json`으로 DB 사본, `groups/`로 정적 자료 전송을 확인한다. 루트의 `verification.json`이 전체 오프라인 이관 완료 영수증이다. [운영 종료·보관 상태](team-review-deployment.md#검수-사이트-운영-종료--2026-11-30) |
+
+### 기존 모델 파일 찾기
+
+다음 경로는 `~/etr-training/pc-retirement-20261128/` 기준이다. 파일 해시를 각 매니페스트와 대조하고, 기존 실험의 Windows 경로는 파일 출처를 확인하는 데 사용한다.
+
+| 모델·기록 | 보관본 상대 경로 |
+| --- | --- |
+| M2-n | `supplement/pc13/runs/training/m2-real-20261107-v1-raw-m2-n/weights/best.pt` |
+| S1-n (합성 보강) | `supplement/pc13/runs/training/s1-synthetic-20261108-v2-raw-s1-n/weights/best.pt` |
+| S1+CCTV (D0) | `supplement/pc13/runs/training/s1-video-reviewed-20261114-v1/weights/best.pt` |
+| P430 D1 및 공통 결과 | `site-development/pc13/runs/p430-site-20261124-v1-pc13/`의 `train/weights/epoch0.pt`와 `result.json` |
+| RF-DETR Windows 체크포인트 13개 | `checkpoints/pc14/`의 `manifest.json`과 `receipt.json` |
+
+기존 학습 실행 파일은 해당 보관본에서 원본 경로가 들어 있는 `manifest.json`을 먼저 확인한다. 노드별 매니페스트가 `scope`와 `path`를 제공하는 경우 두 값을 붙인 경로가 그 매니페스트 디렉터리 기준이다. 보관 파일을 재사용할 때 원래 SHA를 검증하고 새 실행에 필요한 Linux 경로는 별도 설정으로 지정한다.
+
+11/24 최종 독립 평가 영상·파생물·정답은 기존 보호 위치에 둔다. M2 보호 테스트 사본과 11/17·19 개발 원본 영상의 오프라인 보관은 운영자 보관본을 참조한다. 장비 배포 경로는 [Orin 운영 문서](orin-runtime-setup.md)를 따른다.
+
 2026-11-26 KST · 연구실 GPU 6장 사용 승인 `DECISION` · 단일 GPU 합성 연산과 벤치마크용 가상환경 `VERIFIED` · 실제 데이터 동시 부하와 학습 큐 확장 `PLANNED`
 
 ## 2026-11-28 GPU별 병렬 실행
@@ -51,7 +83,7 @@ Windows의 기존 SSH alias와 OpenSSH Agent로 `BatchMode=yes` 접속했다. �
 기존 입력 릴리스는 PC13에서 수집했다. 2026-11-28 운영 전환 후 보존 경로는 **PC11~14 → 로컬 Windows → 연구실 서버**다. 서버에서 PC13의 기존 SSH endpoint에 직접 연결하는 시험은 거부됐다. Windows OpenSSH와 기존 SSH 인증 경로를 사용한다.
 
 - 각 PC 접속 시 기존 P430 Worker의 `pause.request`를 확인하거나 생성한 뒤, 현재 학습이 끝난 출력부터 수집한다. 가중치, 학습 설정, 지표와 실행 영수증의 원본 경로·파일 크기·SHA-256을 manifest에 기록한다. 서버의 `~/etr-training/pc-retirement-20261128/<node>/`에서 manifest와 검증 영수증을 확인한다. PC의 원본을 보존한다.
-- 승인된 데이터 릴리스는 서버 보관본과 manifest를 먼저 대조한다. 추가 반입은 필요한 개발 분할의 계보와 해시를 확인한 자료에 한한다. 검수 사이트 DB, 인증 설정, 11/24 최종 독립 영상·프레임·정답은 이관 범위에서 제외한다.
+- 승인된 데이터 릴리스는 서버 보관본과 manifest를 먼저 대조한다. 추가 학습 반입은 필요한 개발 분할의 계보와 해시를 확인한 자료에 한한다. 검수 DB·인증 설정은 별도 비공개 오프라인 보관에 속한다. 11/24 최종 독립 영상·프레임·정답은 기존 보호 위치에 둔다.
 
 2026-11-29 PC12·14 보완 이관 `VERIFIED`. 서버의 `pc-retirement-20261128/` 아래 `supplement/`, `site-development/`, `p430-development/`, `checkpoints/`에 파일 목록과 검증 영수증을 보관한다. 기존 서버 자료를 해시로 대조해 재사용했으며, 논리 파일 3,453개를 원본 SHA-256과 다시 대조해 불일치 0건을 확인했다. 이 수에는 P430 개발 자료 162쌍과 PC14 RF-DETR `.ckpt` 13개가 포함된다. 두 PC에 있는 M2 보호 테스트셋 1,423쌍은 별도 보관본을 검증하기 전까지 적어도 한 사본을 유지한다.
 

@@ -1,5 +1,7 @@
 # P430 야간 실행 대기열
 
+현재 연구실 큐는 `lab-gpu`의 `~/etr-p430-overnight-20261126/status.json`과 같은 폴더의 `jobs/`에서 확인한다. 퇴역 PC의 완료 영수증과 결과는 [서버 보관 경로](lab-gpu-training-plan.md#연구실-서버-파일-경로)를 조회한다. Windows 동기화와 장비 배정은 과거 운영 기록이다.
+
 2026-11-26 KST · PC11~14 및 연구실 서버에 로컬 Worker 배포. Windows에서 별도 결과 동기화 프로세스를 실행한다. [초기 Track A 연구 계획](p430-phase2-optimization-plan.md) · [설치·장비 배정](training-resource-schedule.md)
 
 11/27 집계에서 Track A 19건 완료·10건 건너뜀·7건 대기를 확인했다. 이번 학습 후보를 검토한 결과 개발 기준선 D1을 유지한다. 아래 등록 표는 11/26 시점의 실행 이력이다. [최신 학습 결과와 해석](../reports/training/p430-overnight-2026-11-27/report.md)

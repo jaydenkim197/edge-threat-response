@@ -189,8 +189,8 @@ ACF Knife와 US Mock Attack은 primary training source가 아니라 **외부 CCT
 
 ## 5. 데이터 보관 방식
 
-- 대용량 원본·검수 자료·학습 결과의 현재 기준 보관 위치는 사용자가 지정한 **PC13 내장 디스크**다. 학습은 PC13의 고정된 사본에서 수행하고 원본 checksum·manifest·run ID·checkpoint hash를 기록한다. transient cache와 중복 사본은 Git에 넣지 않는다. 노트북에는 코드와 필요한 작은 판정 이전본만 둔다.
-- Google Drive의 [모델개발_데이터셋·실험결과](https://drive.google.com/drive/folders/1tBI7EkxKLN41CwHWA60ENXCgOw_0iYiz) 폴더는 이미 준비돼 있으나 현재 자동 동기화·오프사이트 백업은 **설정하지 않았다**. 권리·개인정보 조건을 확인한 자료에 한해 별도 보관본으로 사용할 수 있다. PC13의 같은 디스크 SQLite backup은 디스크 고장 대비가 아니다.
+- 승인된 학습 자료와 이관한 모델·실험 결과의 기준 보관 위치는 연구실 서버 `~/etr-training/`이다. 분할별 파일, 이전 릴리스 복원, 검수 오프라인 보관은 [연구실 서버 파일 경로](lab-gpu-training-plan.md#연구실-서버-파일-경로)를 따른다. 원본 checksum·manifest·run ID·checkpoint hash를 기록한다. Git에는 코드와 비식별 요약을 보존한다.
+- Google Drive의 [모델개발_데이터셋·실험결과](https://drive.google.com/drive/folders/1tBI7EkxKLN41CwHWA60ENXCgOw_0iYiz) 폴더는 이미 준비돼 있으나 현재 자동 동기화·오프사이트 백업은 **설정하지 않았다**. 권리·개인정보 조건을 확인한 자료에 한해 별도 보관본으로 사용할 수 있다. 검수 자료의 이관 범위와 무결성은 [오프라인 보관 기록](team-review-deployment.md#검수-사이트-운영-종료--2026-11-30)에 남긴다.
 - 사용 권리 미확정 공개자료 및 동의·접근정책 미확정 자체 CCTV 영상은 팀 공유 Drive 폴더에 올리지 않는다. Google Drive 사용은 source 권리, 개인정보, 데이터 독립성 gate를 면제하지 않는다.
 
 ## 6. Evidence and caveats

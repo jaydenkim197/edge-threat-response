@@ -77,9 +77,10 @@ Camera
 - [PC 준비·Orin 통합 계획](docs/pre-orin-work-plan.md): 병렬 legacy 재현·source audit·실기기 통합 gate
 - [Orin 접속·runtime 재현](docs/orin-runtime-setup.md): 실제 설치 환경·격리 venv·GPU/파일 smoke 절차
 - [모델·데이터 준비 계획](docs/model-data-plan.md): 데이터 inventory, 라벨·분할 계약, 검증·학습 단계
-- [Dataset Source Strategy](docs/dataset-source-strategy.md): 신규 detector 후보 recipe, 공개 source별 역할, PC13 원본 저장 원칙과 audit gate
+- [Dataset Source Strategy](docs/dataset-source-strategy.md): 신규 detector 후보 recipe, 공개 source별 역할, 서버 보관 경로와 audit gate
 - [Dataset Evaluation Criteria](docs/dataset-evaluation-criteria.md): 공개 source와 legacy 128장 검수의 gate·판정 열
-- [PC13 팀 웹 검수](docs/team-review-deployment.md): 팀원 접속·후보 표본·관리자 운영·검증 상태
+- [연구실 서버 파일 경로](docs/lab-gpu-training-plan.md#연구실-서버-파일-경로): 학습 입력·모델·실험 결과·검수 보관본
+- [팀 검수 운영 기록](docs/team-review-deployment.md): 종료 상태와 오프라인 보관
 - [선행연구·공개 데이터 검토](docs/prior-work-and-dataset-review.md): 확인된 연구 근거와 자료별 활용 경계
 - [개발 기록](docs/development-log.md): 시간순 변경·결정·검증·한계
 - [미결정 사항](docs/open-decisions.md): 확정 전 선택지와 판단 기준
@@ -148,7 +149,7 @@ etr-dataset sohas-voc-audit --source-root data/source-audit/sohas-upstream --out
 
 ### 팀 영상 검수
 
-[PC13 영상 검수 사이트](https://pc13.tail37c267.ts.net/)를 열면 이름이나 개인 코드 입력 없이 영상 검수가 시작된다. CCTV 구간을 먼저 판정하고, 승인된 구간의 프레임에서 칼 유무와 바운딩 박스를 확인한다. 기존 이미지 검수 기록은 PC13에 보관한다. 접속 방식과 검수 순서는 [팀 검수 운영](docs/team-review-deployment.md)을 참고한다.
+팀 검수 사이트 운영은 2026-11-30에 종료했다. 저장된 판정과 관련 자료는 연구실 서버에서 비공개 오프라인으로 보관한다. 이관·검증 상태는 [검수 사이트 운영 종료](docs/team-review-deployment.md#검수-사이트-운영-종료--2026-11-30)를 참고한다.
 
 ### 기존 SOHAS 이미지 로컬 검수
 
