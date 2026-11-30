@@ -1,5 +1,10 @@
 # Context-Aware Edge Threat Detection System - Development Log
 
+## 2026-11-30 — PC11~14 RustDesk 배포
+
+관리자 SSH와 공식 MSI 1.5.3의 SHA-256·Authenticode를 확인하고 병렬 설치했다. LocalSystem 자동 시작, 고정 비밀번호와 직접 연결, 지정 노트북의 Tailscale 방화벽 규칙 및 네 호스트의 TCP 연결을 확인했다. 다른 PC의 PC11 유선·Tailscale 접근은 차단됐다. 실제 화면 로그인과 UAC 조작은 미검증이다. [접속 절차](pc-wake-on-lan.md#windows-화면-접속--2026-11-30).
+
+
 ## 2026-11-28 · PC11~14 신규 학습 종료와 자료 이관 착수
 
 - 신규 작업을 연구실 GPU로 전환했다. 등록 목록에서 PC11~14 배정을 비활성화하고, 접속 가능한 PC12·14에서 기존 Worker의 기동 차단을 확인했다. PC11·13은 11/30 오전 재접속 예정이다. 기존 실행 영수증과 양쪽 PC의 원본을 보존한다. [서버 이관 절차](lab-gpu-training-plan.md#pc1114-자료-전달과-검증)

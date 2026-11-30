@@ -1,5 +1,20 @@
 # PC11~14 Wake-on-LAN
 
+## Windows 화면 접속 — 2026-11-30
+
+PC11~14에 관리자 SSH로 RustDesk 1.5.3을 설치했다. 네 PC에서 LocalSystem 서비스 자동 시작, 직접 연결 TCP 21118, 기기별 고정 비밀번호 설정을 확인했다. 호스트 방화벽에는 지정 노트북의 Tailscale 연결만 허용했다. [RustDesk Windows MSI 안내](https://rustdesk.com/docs/en/client/windows/msi/) · [직접 IP 설정](https://rustdesk.com/docs/en/self-host/client-configuration/advanced-settings/).
+
+노트북의 `%LOCALAPPDATA%/ETR-RustDesk/RustDesk.exe`에서 접속할 PC의 Tailscale IPv4 주소를 입력한다. 아래 명령에서 `pc14`는 접속 대상에 맞춰 바꾼다. 비밀번호 파일은 만든 Windows 계정에서 열 수 있다.
+
+```powershell
+$entry = Import-Clixml (Join-Path $env:LOCALAPPDATA 'ETR-RustDesk/credentials.clixml') |
+    Where-Object UserName -eq 'pc14'
+Set-Clipboard -Value ($entry.GetNetworkCredential().Password)
+```
+
+노트북에서 네 호스트에 TCP 연결을 확인했다. 별도 PC의 PC11 유선 LAN·Tailscale TCP 연결은 차단됐다. RustDesk 화면 로그인과 UAC 조작은 실제 화면 세션에서 확인할 항목이다.
+
+
 각 PC의 `C:/Class6/etr-wol/Wake-PC.ps1`로 다른 세 대를 깨울 수 있다. 노트북에서는 켜져 있는 PC에 기존 Tailscale SSH로 명령을 보내면 된다. 예를 들어 PC11에서 PC14를 깨우려면 다음을 실행한다.
 
 ```powershell
