@@ -1,5 +1,11 @@
 # Context-Aware Edge Threat Detection System - Development Log
 
+## 2026-12-01 — PC13 초기 검수 DB와 공급자 원본 추가 이관
+
+- PC13의 `pc13-migration-20261003.sqlite3`, Catargiu v11 YOLOv8 ZIP, Dangerous Items VOC ZIP을 연구실 서버의 비공개 보관본에서 원본 SHA-256과 대조했다. SQLite 무결성과 판정 6건·이력 40건, 두 ZIP의 CRC 검사를 통과했다.
+- 실제 PC13에서 검수 예약 작업 비활성화, 포트 미개방, Funnel 미설정을 확인했다. 연구실 서버는 오프라인 보관 상태다.
+- PC13에 남은 US Mock Attack 원본 ZIP의 동일 사본은 조사한 보관본에서 확인하지 못했다. 별도 P430 QA 작업트리의 내보내기 도구에도 배포본과 다른 변경이 남아 있다. PC13 전체 폴더 삭제는 보류한다. [보관 경로와 자료 범위](lab-gpu-training-plan.md#pc1114-자료-전달과-검증)
+
 ## 2026-11-30 — 검수 사이트 오프라인 이관 최종 확인
 
 - PC13에서 사용한 커밋의 검증 의존 모듈 6개를 별도 보관하고, 기존 읽기 전용 검사기로 연구실 서버 사본을 다시 검사했다. 26개 묶음과 15,974개 파일, 종료 시점 SQLite 55개·테이블 167개의 해시 검증을 완료했다. 검수 서비스와 공개 연결은 종료 상태로 확인했다.
