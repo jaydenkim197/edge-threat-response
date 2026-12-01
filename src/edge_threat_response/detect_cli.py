@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +25,8 @@ class DetectorComponentConfig:
     predict_arguments: dict[str, object]
     input_layout: str = "full_frame"
     cuda_graph: bool = False
+    wrist_keypoints: bool = False
+    weights_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -66,10 +69,11 @@ class DetectorConfig:
 def build_detector(config: DetectorConfig):
     components = []
     for item in config.components:
-        backend_class = P430TiledBackend if item.input_layout == "p430_tile640" else UltralyticsBackend
-        backend = backend_class(
-            item.weights, predict_arguments=item.predict_arguments, cuda_graph=item.cuda_graph
-        )
+        if item.input_layout == "p430_tile640":
+            backend = P430TiledBackend(item.weights, predict_arguments=item.predict_arguments, cuda_graph=item.cuda_graph)
+        else:
+            backend = UltralyticsBackend(item.weights, predict_arguments=item.predict_arguments,
+                                        cuda_graph=item.cuda_graph, wrist_keypoints=item.wrist_keypoints)
         components.append(MappedDetector(item.component_id, backend, item.class_map))
     if config.parallel_cuda:
         return CudaParallelCompositeDetector(components)
@@ -83,6 +87,7 @@ def build_detect_parser() -> argparse.ArgumentParser:
     )
     _add_common_arguments(parser)
     parser.add_argument("--sample-hz", type=float, help="Sample a video on its source timeline without renumbering frames.")
+    _add_file_window_arguments(parser)
     return parser
 
 
@@ -94,7 +99,10 @@ def build_run_parser() -> argparse.ArgumentParser:
     _add_common_arguments(parser)
     parser.add_argument("--pipeline-config", type=Path, required=True)
     parser.add_argument("--sample-hz", type=float, help="Analyze source-timed samples from a video file.")
+    _add_file_window_arguments(parser)
     parser.add_argument("--pace-1x", action="store_true", help="Pace a sampled file to its source clock and record deadline lag.")
+    parser.add_argument("--prefetch-file", action="store_true",
+                        help="Overlap decoding the next sample with inference during 1x file playback.")
     parser.add_argument(
         "--parallel-jpeg", action="store_true",
         help="Overlap candidate B3 snapshot encoding with inference; save only confirmed events.",
@@ -119,6 +127,8 @@ def detect_main(argv: Sequence[str] | None = None) -> int:
         provenance["max_frames"] = args.max_frames
         if args.sample_hz is not None:
             provenance["sampling"] = _sampling_provenance(args.sample_hz)
+        if args.from_s is not None or args.until_s is not None:
+            provenance["source_window"] = {"from_s": args.from_s, "until_s": args.until_s}
         summary = run_detection_stream(
             frames,
             detector,
@@ -142,6 +152,8 @@ def run_main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.pace_1x and (args.input is None or args.sample_hz is None):
             raise ValueError("--pace-1x requires a file input and --sample-hz.")
+        if args.prefetch_file and not args.pace_1x:
+            raise ValueError("--prefetch-file requires --pace-1x with a sampled local video.")
         detector_config = DetectorConfig.load(args.detector_config)
         _validate_local_weights(detector_config)
         native_memory = prepare_jetson_memory(inherit_thp=args.inherit_thp)
@@ -169,6 +181,7 @@ def run_main(argv: Sequence[str] | None = None) -> int:
             relation=relation,
             relation_threshold=relation.threshold if relation is not None else .5,
             parallel_jpeg=args.parallel_jpeg,
+            prefetch_file=args.prefetch_file,
             alarm_context=alarm,
             provenance={
                 **_provenance(args.input, args.detector_config, detector_config, rtsp_env=args.rtsp_env),
@@ -176,6 +189,8 @@ def run_main(argv: Sequence[str] | None = None) -> int:
                 "native_memory": native_memory,
                 "max_frames": args.max_frames,
                 **({"sampling": _sampling_provenance(args.sample_hz)} if args.sample_hz is not None else {}),
+                **({"source_window": {"from_s": args.from_s, "until_s": args.until_s}}
+                   if args.from_s is not None or args.until_s is not None else {}),
                 **({"gpio_alarm_config": _file_record(args.gpio_alarm_config)} if alarm is not None else {}),
                 **({"relation_checkpoint": _file_record(args.relation_checkpoint), "relation_threshold": relation.threshold} if relation is not None else {}),
             },
@@ -207,13 +222,21 @@ def _validate_local_weights(config: DetectorConfig) -> None:
     for component in config.components:
         if not Path(component.weights).is_file():
             raise ValueError(f"Local weight is missing for {component.component_id}: {component.weights}")
+        if component.weights_sha256 is not None and _sha256_file(Path(component.weights)) != component.weights_sha256:
+            raise ValueError(f"Local weight SHA-256 differs for {component.component_id}: {component.weights}")
+
+
+def _add_file_window_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--from-s", type=float, help="First source time eligible for sampled file analysis.")
+    parser.add_argument("--until-s", type=float, help="Exclusive end time of sampled file analysis.")
 
 
 def _frame_source(args, *, sample_hz: float | None = None):
     if args.input is not None:
-        return OpenCVFrameSource(args.input, source_id=args.source_id, sample_hz=sample_hz)
-    if sample_hz is not None:
-        raise ValueError("--sample-hz is only supported with a video file.")
+        return OpenCVFrameSource(args.input, source_id=args.source_id, sample_hz=sample_hz,
+                                 from_s=args.from_s, until_s=args.until_s)
+    if sample_hz is not None or args.from_s is not None or args.until_s is not None:
+        raise ValueError("Source sampling and windows are only supported with a video file.")
     import os
     if not args.source_id or args.max_frames is None or args.max_frames < 1:
         raise ValueError("RTSP requires --source-id and positive --max-frames")
@@ -266,6 +289,12 @@ def _parse_component(payload: object) -> DetectorComponentConfig:
     cuda_graph = payload.get("cuda_graph", False)
     if not isinstance(cuda_graph, bool):
         raise ValueError("cuda_graph must be a boolean.")
+    wrist_keypoints = payload.get("wrist_keypoints", False)
+    if type(wrist_keypoints) is not bool or (wrist_keypoints and (input_layout != "full_frame" or class_map != {0: "person"})):
+        raise ValueError("wrist_keypoints requires a full-frame component mapped as {0: person}.")
+    weights_sha256 = payload.get("weights_sha256")
+    if weights_sha256 is not None and (not isinstance(weights_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", weights_sha256)):
+        raise ValueError("weights_sha256 must be a lowercase SHA-256 digest.")
     return DetectorComponentConfig(
         component_id=component_id,
         weights=weights,
@@ -273,6 +302,8 @@ def _parse_component(payload: object) -> DetectorComponentConfig:
         predict_arguments=dict(arguments),
         input_layout=input_layout,
         cuda_graph=cuda_graph,
+        wrist_keypoints=wrist_keypoints,
+        weights_sha256=weights_sha256,
     )
 
 

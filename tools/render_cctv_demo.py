@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from edge_threat_response.config import load_pipeline_config
 from edge_threat_response.domain import AlertState
 from edge_threat_response.evaluation import file_sha256, read_json
 from edge_threat_response.replay import load_detection_replay
@@ -31,7 +32,8 @@ def load_run(video_path, run_dir):
         raise ValueError("The detection log does not match the runtime SHA-256.")
     frames = load_detection_replay(detection_path)
     decisions = read_rows(run_dir / "decisions.jsonl")
-    events = read_rows(run_dir / "events.jsonl")
+    event_path = run_dir / "events.jsonl"
+    events = read_rows(event_path) if event_path.is_file() else []
     if len(frames) != len(decisions) or summary.get("frame_count") != len(frames):
         raise ValueError("Runtime summary, detections and decisions disagree on frame coverage.")
     if summary.get("event_count") != len(events):
@@ -57,7 +59,9 @@ def load_run(video_path, run_dir):
             raise ValueError("Decision mode, frame status or state transition is inconsistent.")
         event_id = decision["event_id"]
         entered_confirmed = previous_state is not AlertState.CONFIRMED and state is AlertState.CONFIRMED
-        if decision["entered_confirmed"] is not entered_confirmed or bool(event_id) != entered_confirmed:
+        if (decision["entered_confirmed"] is not entered_confirmed
+                or (mode != "B5" and bool(event_id) != entered_confirmed)
+                or (mode == "B5" and event_id and state is not AlertState.CONFIRMED)):
             raise ValueError("Decision event and CONFIRMED transition are inconsistent.")
         event = None
         if event_id:
@@ -74,7 +78,7 @@ def load_run(video_path, run_dir):
     return mode, samples
 
 
-def draw_overlay(cv2, image, timestamp_s, frame_index, mode, sample, recent_event):
+def draw_overlay(cv2, image, timestamp_s, frame_index, mode, sample, recent_event, thresholds):
     height, width = image.shape[:2]
     canvas_width, canvas_height, banner_height = 1280, 720, 57
     display_area = canvas_height - 2 * banner_height
@@ -97,7 +101,7 @@ def draw_overlay(cv2, image, timestamp_s, frame_index, mode, sample, recent_even
         if age <= 0.5:
             for detection in frame.detections:
                 color = colors.get(detection.label)
-                if color is None:
+                if color is None or detection.confidence < thresholds.get(detection.label, 0):
                     continue
                 left, top, right, bottom = detection.bbox.to_list()
                 x1, x2 = (pad_x + round(value * display_width / width) for value in (left, right))
@@ -109,6 +113,8 @@ def draw_overlay(cv2, image, timestamp_s, frame_index, mode, sample, recent_even
         else:
             subtitle += " | boxes hidden (stale)"
     title = f"OFFLINE DEMO | source {timestamp_s:.3f}s | frame {frame_index}"
+    if thresholds:
+        title += f" | shown: person >= {thresholds['person']:.2f}, knife >= {thresholds['knife']:.3g}"
     for y, line in ((21, title), (44, subtitle)):
         cv2.putText(view, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.56,
                     (245, 245, 245), 1, cv2.LINE_AA)
@@ -123,11 +129,18 @@ def draw_overlay(cv2, image, timestamp_s, frame_index, mode, sample, recent_even
     return view
 
 
-def render(video_path, run_dir, output, *, start_s, end_s):
+def render(video_path, run_dir, output, *, start_s, end_s, pipeline_config=None):
     import cv2
 
     if output.suffix.lower() != ".mp4" or output.exists():
         raise ValueError("Use a new .mp4 output file.")
+    thresholds = {}
+    if pipeline_config is not None:
+        summary = read_json(run_dir / "summary.json")
+        if summary["provenance"]["pipeline_config"]["sha256"] != file_sha256(pipeline_config):
+            raise ValueError("The overlay policy does not match the runtime configuration SHA-256.")
+        config = load_pipeline_config(pipeline_config)
+        thresholds = {"person": config.person_confidence_threshold, "knife": config.knife_confidence_threshold}
     mode, samples = load_run(video_path, run_dir)
     capture = cv2.VideoCapture(str(video_path))
     writer = None
@@ -161,7 +174,7 @@ def render(video_path, run_dir, output, *, start_s, end_s):
                     if event is not None:
                         recent_event = event
                 if timestamp_s >= start_s:
-                    view = draw_overlay(cv2, image, timestamp_s, frame_index, mode, sample, recent_event)
+                    view = draw_overlay(cv2, image, timestamp_s, frame_index, mode, sample, recent_event, thresholds)
                     if writer is None:
                         size = (view.shape[1], view.shape[0])
                         if os.name == "nt":
@@ -203,6 +216,7 @@ def render(video_path, run_dir, output, *, start_s, end_s):
                 "output": str(output), "mode": mode, "frames": written, "output_fps_cfr": fps,
                 "first_source_timestamp_s": first_written, "last_source_timestamp_s": last_written,
                 "verified_samples_in_decoded_prefix": matched_samples, "size": list(size), "codec": codec,
+                **({"display_thresholds": thresholds} if thresholds else {}),
                 "scope": "offline video, no audio; overlay timestamps are from source decode and runtime logs",
             }
     finally:
@@ -218,13 +232,15 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--start-s", type=float, default=0.0)
     parser.add_argument("--end-s", type=float)
+    parser.add_argument("--pipeline-config", type=Path, help="Use the original policy to display only operating-point boxes.")
     args = parser.parse_args(argv)
     if not math.isfinite(args.start_s) or args.start_s < 0:
         parser.error("Start time must be finite and nonnegative.")
     if args.end_s is not None and (not math.isfinite(args.end_s) or args.end_s <= args.start_s):
         parser.error("End time must be finite and greater than start time.")
     try:
-        receipt = render(args.input, args.run_dir, args.output, start_s=args.start_s, end_s=args.end_s)
+        receipt = render(args.input, args.run_dir, args.output, start_s=args.start_s, end_s=args.end_s,
+                         pipeline_config=args.pipeline_config)
     except (OSError, ValueError, RuntimeError, KeyError) as exc:
         parser.error(str(exc))
     print(json.dumps(receipt, ensure_ascii=False))

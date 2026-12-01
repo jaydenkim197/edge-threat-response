@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "topology": "composite",
+  "components": [
+    {
+      "component_id": "coco-pose-person",
+      "weights": "models/p430-cctv/yolo26n-pose.pt",
+      "weights_sha256": "eb3bb8268828aeaf515cec23a4bfafd793944a86fe9af94ba7823609c14522a9",
+      "class_map": {"0": "person"},
+      "wrist_keypoints": true,
+      "predict_arguments": {"device": 0, "imgsz": 640, "conf": 0.5, "classes": [0]},
+      "cuda_graph": true
+    },
+    {
+      "component_id": "mix70-knife",
+      "weights": "models/p430-cctv/mix70-best.pt",
+      "weights_sha256": "54c7502a6a03d8d566af3813f8aa0e670a77f53d55b536a1f2eec34c25402031",
+      "class_map": {"0": "knife"},
+      "input_layout": "p430_tile640",
+      "predict_arguments": {
+        "device": 0, "imgsz": 640, "conf": 0.05, "premerge_conf": 0.05,
+        "include_full_frame": true, "half": true
+      },
+      "cuda_graph": true
+    }
+  ]
+}

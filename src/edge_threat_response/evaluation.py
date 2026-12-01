@@ -227,9 +227,23 @@ def score_recording(recording: Recording, alerts: tuple[Alert, ...], policy: Mat
                       unverified_alerts=unresolved, assessed_alerts=counts["tp"] + counts["fp"],
                       total_evaluable_alerts=counts["tp"] + counts["fp"] + len(unresolved), truth_events=event_count)
         result["metrics"].update(recall_at_2s=r2 if r2 == upper else None, recall_at_2s_lower=r2, recall_at_2s_upper=upper)
-        if unresolved:
-            for name in ("event_precision", "event_recall", "event_f1", "false_alerts_per_scored_hour"):
+        # A possible duplicate can leave its subtype unresolved while the one-to-one
+        # numerator is already fixed. Report bounds without changing the matching rules.
+        possible_additional = min(len(unresolved), len({event_id for alert in unresolved
+                                  for event_id in alert["possible_truth_event_ids"] if event_id in remaining}))
+        tp, alerts_total = counts["tp"], result["total_evaluable_alerts"]
+        precision_lower = _ratio(tp, alerts_total)
+        precision_upper = _ratio(tp + possible_additional, alerts_total)
+        result["metrics"].update(event_precision_lower=precision_lower, event_precision_upper=precision_upper,
+                                 event_precision=precision_lower if precision_lower == precision_upper else None)
+        result["false_alerts_exact"] = alerts_total - tp if not possible_additional else None
+        if possible_additional:
+            for name in ("event_recall", "event_f1", "false_alerts_per_scored_hour"):
                 result["metrics"][name] = None
+        else:
+            total_false = result["false_alerts_exact"]
+            result["metrics"].update(event_f1=_ratio(2 * tp, event_count + alerts_total),
+                                     false_alerts_per_scored_hour=_ratio(total_false * 3600, scored))
     return result
 
 

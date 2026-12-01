@@ -14,6 +14,17 @@ from edge_threat_response.media import FramePacket, IterableFrameSource, OpenCVF
 
 
 class DetectionCliReadinessTests(unittest.TestCase):
+    def test_file_prefetch_requires_a_sampled_paced_file(self):
+        for source, expected in (
+            (["--input", "a.mp4", "--sample-hz", "4"], "--prefetch-file requires --pace-1x"),
+            (["--input", "a.mp4", "--pace-1x"], "--pace-1x requires a file input and --sample-hz"),
+            (["--rtsp-env", "CCTV_URL", "--pace-1x", "--sample-hz", "4"], "--pace-1x requires a file input"),
+        ):
+            with self.subTest(source=source), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(2, run_main([*source, "--prefetch-file", "--detector-config", "detector.json",
+                    "--pipeline-config", "pipeline.json", "--output-dir", "unused"]))
+                self.assertIn(expected, stderr.getvalue())
+
     def test_source_time_sampling_records_original_indices_timestamps_and_policy(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -59,6 +70,25 @@ class DetectionCliReadinessTests(unittest.TestCase):
             fake_cv2 = SimpleNamespace(VideoCapture=Mock(return_value=capture), CAP_PROP_POS_MSEC=0)
             with patch.dict(sys.modules, {"cv2": fake_cv2}), self.assertRaisesRegex(ValueError, "increasing decoder timestamps"):
                 list(OpenCVFrameSource(media, sample_hz=4.0))
+            capture.release.assert_called_once_with()
+
+    def test_native_window_grabs_but_only_converts_selected_frames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            media = Path(tmp) / "input.mp4"
+            media.touch()
+            capture = Mock()
+            capture.isOpened.return_value = True
+            capture.grab.side_effect = [True] * 6
+            capture.get.side_effect = [0.0, 100.0, 250.0, 375.0, 500.0, 600.0]
+            capture.retrieve.side_effect = [(True, "first"), (True, "second")]
+            fake = SimpleNamespace(VideoCapture=Mock(return_value=capture), CAP_PROP_POS_MSEC=0)
+            with patch.dict(sys.modules, {"cv2": fake}):
+                source = OpenCVFrameSource(media, sample_hz=4, from_s=.2, until_s=.6)
+                frames = list(source)
+            self.assertEqual([(2, .25, "first"), (4, .50, "second")],
+                             [(item.frame_index, item.timestamp_s, item.image) for item in frames])
+            self.assertEqual(2, capture.retrieve.call_count)
+            capture.read.assert_not_called()
             capture.release.assert_called_once_with()
 
     def test_parallel_cuda_is_opt_in_and_requires_two_cuda_graph_checkpoints(self):

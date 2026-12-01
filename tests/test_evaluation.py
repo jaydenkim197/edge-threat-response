@@ -93,6 +93,14 @@ class EventEvaluationTests(unittest.TestCase):
         self.assertIsNone(result["metrics"]["recall_at_2s"])
         self.assertEqual((0.5, 1.0), (result["metrics"]["recall_at_2s_lower"], result["metrics"]["recall_at_2s_upper"]))
 
+    def test_later_ambiguous_alert_cannot_increase_precision_numerator(self):
+        alerts = (Alert("verified", 2.25, 67), Alert("ambiguous", 3.25, 97))
+        result = score_recording(self.recording, alerts, self.policy,
+                                 spatial_match=lambda event, alert: True if alert.event_id == "verified" else None)
+        self.assertEqual(1, len(result["unverified_alerts"]))
+        self.assertEqual(1, result["false_alerts_exact"])
+        self.assertEqual(.5, result["metrics"]["event_precision"])
+
     def test_rejects_nonfinite_duplicates_and_out_of_recording_alerts(self):
         with self.assertRaises(ValueError):
             Alert("a", float("nan"))

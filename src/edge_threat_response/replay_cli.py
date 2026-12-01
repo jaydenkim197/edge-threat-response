@@ -17,7 +17,7 @@ from .relations import CachedRelationScores
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Replay B0-B4 threat policies; B4 requires a bound relation sidecar."
+        description="Replay B0-B5 threat policies. B4 requires a bound relation sidecar."
     )
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--config", required=True, type=Path)
@@ -27,7 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--modes",
         default="B0,B1,B2,B3",
-        help="Comma-separated subset of B0,B1,B2,B3,B4 (default: B0-B3).",
+        help="Comma-separated subset of B0,B1,B2,B3,B4,B5 (default: B0-B3).",
     )
     return parser
 
@@ -114,7 +114,7 @@ def _parse_modes(raw: str) -> tuple[AblationMode, ...]:
     try:
         modes = tuple(AblationMode(name) for name in names)
     except ValueError as exc:
-        raise ValueError("Modes must be a comma-separated subset of B0,B1,B2,B3,B4.") from exc
+        raise ValueError("Modes must be a comma-separated subset of B0,B1,B2,B3,B4,B5.") from exc
     if len(set(modes)) != len(modes):
         raise ValueError("Ablation modes must not be duplicated.")
     return modes

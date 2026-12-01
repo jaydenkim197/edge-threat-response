@@ -26,7 +26,7 @@ N5는 손에서 놓은 근거가 없이 일시적으로 가려진 연속 사건�
 - A는 같은 입력 원본, 분석 시점 및 정답으로 전체 화면과 선택한 개선안을 비교한다. 클래스별 정밀도·재현율·AP는 해당 클래스의 bbox 정답과 점수 범위가 있을 때 산출한다. 고정 임계값 IoU 박스 평가와 AP는 별도로 표기한다. 규모, 가림, 명암, 첫 올바른 검출까지의 시간 및 검출 공백을 함께 기록할 수 있다. [COCO 평가](https://cocodataset.org/dataset/detection-eval.htm) · [TIDE](https://www.ecva.net/papers/eccv_2020/papers_ECCV/html/849_ECCV_2020_paper.php)
 - 연결은 정답 소지자의 사람과 칼이 A 출력에 존재하는지와 실제 해당 관계로 선택했는지를 구분한다. 파일마다 재현할 수 있는 시간·위치 매칭 조건을 먼저 적는다.
 - B를 비교할 때는 같은 검출 JSONL과 분석 시점, 허용 정책 및 재무장·매칭 규칙을 사용한다. A도 바뀌면 전체 시스템 비교로 표시한다.
-- 평가 대상 알림은 `CONFIRMED`에 진입해 기록한 사건이다. 같은 정답에 반복 알림이 들어오면 정탐은 하나만 허용한다. 시간과 근거 위치에 맞는 후보 중 미매칭 정답과 일대일 대응을 승인한다. 다른 소지자·배경·중복은 거짓 알림이다. 판독 불가 및 승인된 제외 구간 처리와 상대 시각 허용 폭은 사전 고정한다. [NIST ActEV](https://actev.nist.gov/SRL) · [Street Scene](https://merl.com/publications/docs/TR2020-017.pdf)
+- 평가 대상 알림은 이벤트 로그에 기록된 사건이다. B5는 같은 소스의 전체 상태와 별개로 각 관계가 `CONFIRMED`에 들어갈 수 있다. 같은 정답에 반복 알림이 들어오면 정탐은 하나만 허용한다. 시간과 근거 위치에 맞는 후보 중 미매칭 정답과 일대일 대응을 승인한다. 다른 소지자·배경·중복은 거짓 알림이다. 판독 불가 및 승인된 제외 구간 처리와 상대 시각 허용 폭은 사전 고정한다. [NIST ActEV](https://actev.nist.gov/SRL) · [Street Scene](https://merl.com/publications/docs/TR2020-017.pdf)
 - `R@2s`는 `0 ≤ 알림시각 − t0 ≤ 2`를 만족한 올바른 대응 수를, 알림이 없는 사건까지 포함한 전체 평가 가능한 정답 수로 나눈다. 2초를 넘은 올바른 대응은 지연 건수다. 알림 정밀도는 올바른 일대일 대응 수를 평가 알림 수로 나눈다. 분모가 0이면 미정의다. 전체 평가시간당 FP와 중복·배경·오연결 건수를 기록한다.
 - 시간과 위치 중 하나만 확인한 결과는 해당 부분 지표다. 기존 `etr-evaluate`의 source-level 시간 매칭 결과는 호환을 위해 보존한다. 시간만 일치했다고 손 소지의 정확도를 확정할 수 없다.
 
@@ -34,11 +34,30 @@ N5는 손에서 놓은 근거가 없이 일시적으로 가려진 연속 사건�
 
 선택 Hz의 예정 분석 슬롯과 실처리 수를 기록한다. 실제 영상 시각에 맞춰 공급하는 동안 드롭·대기열(또는 큐 동등 지표), 지연 분포 및 증가 추세를 본다. 영상 시각의 판단 지연, 디코딩·검출·출력 실시간 지연, 오프라인 결과 영상 내보내기 시간을 각각 기록한다. Jetson 목표는 보드 버전·전력·입력·모델·분석 주기를 명시한 보드 실행으로 확인한다. 파일, 생성 루프백, 실제 RTSP 경로는 실험별로 표시한다. [NVIDIA 측정 문서](https://docs.nvidia.com/deeplearning/tensorrt/latest/performance/benchmarking.html)
 
+파일 1배속에서 기록 완료 기준의 `R@2s`는 대응 사건별 `source_due_to_output_ms`를 해당 알림의 프레임과 원본 PTS로 연결한다. 영상 기준 판단 지연에 그 사건의 실제 관측 지연을 더한다. 이 값은 전체 p95를 일괄 더한 값이나 GPIO 반응 시간이 아니다.
+
 ## 5. 산출물 및 평가 상태
 
 재실행 명령, 환경·버전, 영상·설정·가중치 지문, 검출·판단·사건 원시 로그, 매칭 원시표·요약표, 재생 가능한 결과 영상과 재생 확인을 기록한다. 부분 시험은 검증한 범위를 명시한다. 목표별 달성·미달·미검증은 결과와 별도로 확인한다. [현재 실행과 결과](verification.md)
 
 ## 6. 실행과 결과 확인
+
+### B5와 전체 화면+6타일 통합 비교
+
+MIX70은 [검출 설정](../configs/detection/p430-cctv-integrated.json)과 [B5 설정](../configs/replay/p430-cctv-b5-mix70.json), D1은 [검출 설정](../configs/detection/p430-cctv-d1-hybrid.json)과 [B5 설정](../configs/replay/p430-cctv-b5-d1.json)을 사용한다. 두 검출 설정의 보호 가중치는 지정 경로와 해시가 맞아야 한다. 아래 명령은 MIX70 예시다. 원본 파일의 동일 구간은 `--from-s 60 --until-s 180`으로 비교한다. 실제 배포 조건의 B3·B5 점수는 각각과 같은 정책·검출 JSONL의 리플레이, 동일 입출력 시각·위치 정답과 연결해 기록한다.
+
+```bash
+export PYTHONPATH=src OPENCV_FFMPEG_CAPTURE_OPTIONS='threads;4'
+VIDEO=/authorized/path/p430-20261124.mp4
+OUT=runs/p430-kd-reproduction
+CONFIG=configs/replay/p430-cctv-b5-mix70.json
+etr-run --input "$VIDEO" --source-id p430-20261124 --sample-hz 4 --pace-1x --detector-config configs/detection/p430-cctv-integrated.json --pipeline-config "$CONFIG" --output-dir "$OUT/mix70"
+etr-replay --input "$OUT/mix70/detections.jsonl" --config "$CONFIG" --modes B3,B5 --output-dir "$OUT/mix70-replay"
+```
+
+기존 검출에서 B만 바꿀 때는 같은 설정의 `--modes B3,B5`를 사용한다. 모델 또는 운영 임계값까지 바뀐 비교에서만 `evaluate_cctv_events.py --compare-deployments`를 사용한다. 파일 실행의 이벤트·지연 로그가 같은 리플레이에 맞으면 평가 CSV에 두 시간 기준의 적시 판정이 함께 나온다.
+
+원본 파일 4 Hz 실측에서 직렬과 `--prefetch-file` 조건을 따로 기록한다. 두 경우에 `--from-s 60 --until-s 180`, 보드 전력, 디코더 스레드 수, 모델·정책, 스냅샷 방식을 고정한다. 480개 유효 슬롯, 누락·기록 오류 0건, 벽시계 120.5초 이하, 전체 및 마지막 30초의 출력 p95와 마지막 출력 지연 각각 250 ms 이하를 120초 지속 처리 조건으로 둔다. 원본 PTS 및 프레임 번호, 검출·판단·알림 일치 여부도 확인한다.
 
 ### 2026-12-01 P430 파일 비교
 

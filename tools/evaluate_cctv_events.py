@@ -44,10 +44,14 @@ def load_evidence(document, supplements):
     return evidence
 
 
-def load_run(truth, runtime_dir, replay_dir):
+def load_run(truth, runtime_dir, replay_dir, selected_modes):
     runtime_dir, replay_dir = Path(runtime_dir), Path(replay_dir)
     input_path = runtime_dir / "detections.jsonl"
     raw_summary = read_json(runtime_dir / "summary.json")
+    if not selected_modes:
+        selected_modes = (raw_summary.get("mode"),)
+        if selected_modes[0] not in {"B0", "B1", "B2", "B3", "B5"}:
+            raise ValueError(f"No supported runtime alert policy in {runtime_dir}")
     detections_hash = file_sha256(input_path)
     if (raw_summary["detections_sha256"] != detections_hash
             or raw_summary["provenance"]["input"]["sha256"] != truth["video_sha256"]):
@@ -61,10 +65,10 @@ def load_run(truth, runtime_dir, replay_dir):
             or any(frame.source_id != truth["source_id"] or frame.status is not FrameStatus.VALID for frame in frames)):
         raise ValueError("Run requires the complete, valid 4 Hz comparison timeline")
     by_frame = {frame.frame_index: frame for frame in frames}
-    modes = {}
+    modes, paced_lags = {}, {}
     provenance = {"detector_config_sha256": raw_summary["provenance"]["detector_config"]["sha256"],
                   "detections_sha256": detections_hash, "weights": raw_summary["provenance"]["weights"], "modes": {}}
-    for mode in ("B0", "B1", "B2", "B3"):
+    for mode in selected_modes:
         summary = read_json(replay_dir / mode / "summary.json")
         events_path = replay_dir / mode / "events.jsonl"
         events = [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines()] if events_path.is_file() else []
@@ -98,7 +102,23 @@ def load_run(truth, runtime_dir, replay_dir):
         modes[mode] = tuple(alerts)
         provenance["modes"][mode] = {"pipeline_sha256": summary["config_sha256"],
                                       "events_sha256": file_sha256(events_path) if events_path.is_file() else None}
-    return tuple((f.frame_index, f.timestamp_s) for f in frames), modes, provenance
+        if (raw_summary.get("mode") == mode and raw_summary.get("file_playback_1x")
+                and raw_summary["provenance"]["pipeline_config"]["sha256"] == summary["config_sha256"]):
+            paced_path = runtime_dir / "events.jsonl"
+            paced = [json.loads(line) for line in paced_path.read_text(encoding="utf-8").splitlines()] if paced_path.exists() else []
+            identity = lambda row: {key: value for key, value in row.items() if not key.startswith("snapshot_")}
+            if list(map(identity, paced)) != list(map(identity, events)) or raw_summary["action_error_count"]:
+                raise ValueError(f"Paced event stream does not match replay: {runtime_dir}")
+            latency_path = runtime_dir / "latency.jsonl"
+            latency = [json.loads(line) for line in latency_path.read_text(encoding="utf-8").splitlines()]
+            if [(row["frame_index"], row["timestamp_s"]) for row in latency] != [(f.frame_index, f.timestamp_s) for f in frames]:
+                raise ValueError(f"Paced latency is not aligned to detection frames: {runtime_dir}")
+            by_output = {row["frame_index"]: row["source_due_to_output_ms"] / 1000 for row in latency}
+            if any(not isinstance(lag, (int, float)) or not math.isfinite(lag) or lag < 0 for lag in by_output.values()):
+                raise ValueError("Invalid paced output latency")
+            paced_lags[mode] = {row["event_id"]: by_output[row["frame_index"]] for row in paced}
+            provenance["modes"][mode]["paced_latency_sha256"] = file_sha256(latency_path)
+    return tuple((f.frame_index, f.timestamp_s) for f in frames), modes, provenance, paced_lags
 
 
 def evaluate(args):
@@ -126,25 +146,28 @@ def evaluate(args):
     source_timeline = None
     pipeline_identity = None
     weight_identity = None
+    selected_modes = () if args.modes == "runtime" else tuple(args.modes.split(","))
+    if len(set(selected_modes)) != len(selected_modes) or not set(selected_modes) <= {"B0", "B1", "B2", "B3", "B5"}:
+        raise ValueError("Expected distinct modes selected from B0,B1,B2,B3,B5")
     for variant_id, runtime_dir, replay_dir in args.run:
         if variant_id in reports:
             raise ValueError("Duplicate comparison variant")
-        timeline, modes, provenance = load_run(truth, runtime_dir, replay_dir)
+        timeline, modes, provenance, paced_lags = load_run(truth, runtime_dir, replay_dir, selected_modes)
         if source_timeline is not None and timeline != source_timeline:
             raise ValueError("Comparison variants have different frame indices or timestamps")
         source_timeline = timeline
         configs = {item["pipeline_sha256"] for item in provenance["modes"].values()}
-        if len(configs) != 1 or (pipeline_identity is not None and configs != pipeline_identity):
+        if len(configs) != 1 or (pipeline_identity is not None and configs != pipeline_identity and not args.compare_deployments):
             raise ValueError("Comparison variants do not share the same pipeline configuration")
         pipeline_identity = configs
         weights = {part["component_id"]: part["sha256"] for part in provenance["weights"]}
-        if weight_identity is not None and weights != weight_identity:
+        if weight_identity is not None and weights != weight_identity and not args.compare_deployments:
             raise ValueError("Comparison variants used different weights")
         weight_identity = weights
         results = {}
         for mode, alerts in modes.items():
             def spatial_match(event, alert):
-                if alert.knife is None or (mode in {"B2", "B3"} and alert.person is None):
+                if alert.knife is None or (mode in {"B2", "B3", "B5"} and alert.person is None):
                     return False
                 key = event.event_id, alert.frame_index
                 if key not in evidence:
@@ -156,7 +179,23 @@ def evaluate(args):
                 return iou(alert.knife, boxes[0]) >= thresholds["knife"] and (
                     alert.person is None or iou(alert.person, boxes[1]) >= thresholds["person"])
 
-            results[mode] = score_recording(recording, alerts, policy, spatial_match=spatial_match)
+            result = score_recording(recording, alerts, policy, spatial_match=spatial_match)
+            if mode in paced_lags:
+                lags = paced_lags[mode]
+                for match in result["matches"]:
+                    lag = lags[match["prediction_event_id"]]
+                    match["source_due_to_output_s"] = lag
+                    match["visible_start_to_paced_output_s"] = match["event_start_to_confirmation_s"] + lag
+                timely = {match["truth_event_id"] for match in result["matches"]
+                          if 0 <= match["visible_start_to_paced_output_s"] <= 2.0 + 1e-9}
+                starts = {event.event_id: event.interval.start_s for event in events}
+                possible = {event_id for alert in result["unverified_alerts"] for event_id in alert["possible_truth_event_ids"]
+                            if 0 <= alert["timestamp_s"] - starts[event_id] + lags[alert["prediction_event_id"]] <= 2.0 + 1e-9}
+                lower, upper = len(timely) / result["truth_events"], len(timely | possible) / result["truth_events"]
+                result["paced_timely_events"] = len(timely)
+                result["metrics"].update(paced_recall_at_2s=lower if lower == upper else None,
+                                         paced_recall_at_2s_lower=lower, paced_recall_at_2s_upper=upper)
+            results[mode] = result
         reports[variant_id] = {"provenance": provenance, "scores": results}
     return reports, sorted(review.values(), key=lambda row: row["frame_index"]), truth
 
@@ -167,13 +206,17 @@ def main():
     parser.add_argument("--policy", required=True, type=Path)
     parser.add_argument("--run", nargs=3, metavar=("ID", "RUNTIME_DIR", "REPLAY_DIR"), action="append", required=True)
     parser.add_argument("--supplement", type=Path, action="append", default=[])
+    parser.add_argument("--modes", default="B0,B1,B2,B3", help="Comma-separated replay modes, or 'runtime' for each run's live mode.")
+    parser.add_argument("--compare-deployments", action="store_true", help="Allow explicit A or pipeline changes across input variants.")
     parser.add_argument("--output-dir", required=True, type=Path)
     args = parser.parse_args()
     reports, review, truth = evaluate(args)
     args.output_dir.mkdir(parents=True)
     output = {"schema_version": 1, "scope": "exploratory edited P430 capture, single-session and independently annotated visible evidence",
               "truth_sha256": file_sha256(args.truth), "policy_sha256": file_sha256(args.policy),
-              "supplement_sha256": [file_sha256(path) for path in args.supplement], "variants": reports}
+              "supplement_sha256": [file_sha256(path) for path in args.supplement],
+              "comparison_scope": "deployment variants" if args.compare_deployments else "fixed pipeline and weights",
+              "variants": reports}
     for name, data in (("evaluation.json", output), ("review-needed.json", {"source_id": truth["source_id"],
                        "video_sha256": truth["video_sha256"], "frames": review})):
         (args.output_dir / name).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -183,9 +226,11 @@ def main():
             metrics = score["metrics"]
             rows.append({"variant": variant, "mode": mode, **{key: score[key] for key in (
                 "truth_events", "timely_events", "late_events", "tp", "fp", "fn", "total_evaluable_alerts",
-                "duplicate_alerts", "background_false_alerts", "wrong_evidence_alerts", "ignored_alerts", "scored_duration_s")},
-                "unverified_alerts": len(score["unverified_alerts"]), **{key: metrics[key] for key in (
-                    "recall_at_2s", "recall_at_2s_lower", "recall_at_2s_upper", "event_precision", "false_alerts_per_scored_hour")}})
+                "false_alerts_exact", "duplicate_alerts", "background_false_alerts", "wrong_evidence_alerts", "ignored_alerts", "scored_duration_s")},
+                "unverified_alerts": len(score["unverified_alerts"]), "paced_timely_events": score.get("paced_timely_events"),
+                "paced_recall_at_2s": metrics.get("paced_recall_at_2s"), **{key: metrics[key] for key in (
+                    "recall_at_2s", "recall_at_2s_lower", "recall_at_2s_upper", "event_precision",
+                    "event_precision_lower", "event_precision_upper", "false_alerts_per_scored_hour")}})
     with (args.output_dir / "comparison.csv").open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.DictWriter(handle, list(rows[0]))
         writer.writeheader()

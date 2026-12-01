@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "config_id": "p430-cctv-b5-mix70-4hz-v1",
+  "run_id": "p430-cctv-mix70-b5-20261201-v1",
+  "model_version": "coco-yolo26n-pose-mix70-full-plus-tiles",
+  "mode": "B5",
+  "confidence": {"person": 0.5, "knife": 0.28837335109710693},
+  "spatial": {"policy": "expanded_bbox_only", "expanded_person_ratio": 0.25},
+  "temporal": {"k": 2, "n": 3},
+  "state_machine": {"rearm_clear_frames": 2},
+  "pair_tracking": {
+    "max_age_s": 2.0, "vote_max_gap_s": 0.75,
+    "wrist_min_confidence": 0.27, "wrist_max_distance_ratio": 0.06,
+    "guard_wrist_rearm": false
+  }
+}

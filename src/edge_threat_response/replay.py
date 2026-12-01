@@ -59,11 +59,15 @@ def _parse_detection(data: Any) -> Detection:
     coordinates = data["bbox_xyxy"]
     if not isinstance(coordinates, list) or len(coordinates) != 4:
         raise ValueError("bbox_xyxy must be a four-element JSON array")
+    wrists = data.get("wrists", [])
+    if not isinstance(wrists, list) or any(not isinstance(point, list) for point in wrists):
+        raise ValueError("wrists must be an array of coordinate triples")
     return Detection(
         label=data["label"],
         confidence=data["confidence"],
         bbox=BBox(*coordinates),
         detection_id=data.get("detection_id"),
+        wrists=tuple(tuple(point) for point in wrists),
     )
 
 

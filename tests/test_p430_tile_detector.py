@@ -155,6 +155,23 @@ class P430TileDetectorTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, error):
                         build_detector(config)
 
+    def test_hybrid_preserves_outer_frame_box_and_compares_overlap_in_one_space(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            config = DetectorConfig.load(self.write_config(root, root / "knife.pt",
+                predict_arguments={"conf": .3, "include_full_frame": True}))
+            model = Mock(names={0: "knife"})
+            model.predict.return_value = [result(((100, 100, 120, 120), .7)), *[result()] * 5,
+                                          result(((1060, 640, 1080, 660), .9), ((20, 30, 40, 50), .8))]
+            frame = Frame((2160, 3840, 3))
+            with (patch("edge_threat_response.detector.UltralyticsBackend._get_model", return_value=model),
+                  patch("edge_threat_response.p430_tile_detector.tile_nms_indices", return_value=[1, 2]) as merge):
+                observed = build_detector(config).infer(frame)
+            self.assertIs(observed.status, FrameStatus.VALID)
+            self.assertEqual([[1060, 640, 1080, 660], [20, 30, 40, 50]], [d.bbox.to_list() for d in observed.detections])
+            merge.assert_called_once_with([(100, 100, 120, 120), (100, 100, 120, 120), (-940, -510, -920, -490)], [.7, .9, .8])
+            self.assertIs(model.predict.call_args.kwargs["source"][-1], frame)
+
     def test_tiled_person_component_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

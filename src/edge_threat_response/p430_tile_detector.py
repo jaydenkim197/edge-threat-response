@@ -44,8 +44,8 @@ class P430TiledBackend(UltralyticsBackend):
     def __init__(
         self, weights: str, *, predict_arguments: dict[str, object], cuda_graph: bool = False
     ) -> None:
-        if predict_arguments.keys() - {"device", "conf", "premerge_conf", "half", "imgsz"}:
-            raise ValueError("P430 tile predict_arguments supports device, conf, premerge_conf, half and imgsz.")
+        if predict_arguments.keys() - {"device", "conf", "premerge_conf", "half", "imgsz", "include_full_frame"}:
+            raise ValueError("Unsupported P430 tile detector predict_arguments.")
         size = predict_arguments.get("imgsz", 640)
         square = type(size) is int and size == 640
         native = isinstance(size, list) and size == [640, 768] and all(type(dimension) is int for dimension in size)
@@ -61,6 +61,9 @@ class P430TiledBackend(UltralyticsBackend):
         half = predict_arguments.get("half", False)
         if not isinstance(half, bool):
             raise ValueError("P430 tile half must be a boolean.")
+        self.include_full_frame = predict_arguments.get("include_full_frame", False)
+        if not isinstance(self.include_full_frame, bool):
+            raise ValueError("P430 include_full_frame must be a boolean.")
 
         self.output_confidence = float(confidence)
         arguments = {
@@ -89,17 +92,28 @@ class P430TiledBackend(UltralyticsBackend):
             image[top + y1:top + y2, left + x1:left + x2]
             for x1, y1, x2, y2 in regions
         ]
+        sources = list(regions)
+        if self.include_full_frame:
+            images.append(image)
+            sources.append(None)
+        frame_h, frame_w = shape[:2]
         boxes, scores = [], []
-        for region, detections in zip(regions, self.predict_batch(images), strict=True):
-            x1, y1, _, _ = region
+        for region, detections in zip(sources, self.predict_batch(images), strict=True):
+            x1, y1 = (-left, -top) if region is None else region[:2]
             for detection in detections:
                 box = detection.bbox_xyxy
                 score = detection.confidence
                 if len(box) != 4 or not all(math.isfinite(value) for value in box) or not 0 <= score <= 1:
                     raise ValueError("Invalid P430 tile prediction.")
-                if detection.class_id != 0 or touches_internal_tile_edge(box, region):
+                if detection.class_id != 0 or (region is not None and touches_internal_tile_edge(box, region)):
                     continue
                 a, b, c, d = box
+                if self.include_full_frame and region is not None:
+                    # Keep the existing tile coverage when joining with full-frame candidates.
+                    a, b = max(-x1, a), max(-y1, b)
+                    c, d = min(REVIEW_WIDTH - x1, c), min(REVIEW_HEIGHT - y1, d)
+                    if c <= a or d <= b:
+                        continue
                 boxes.append((a + x1, b + y1, c + x1, d + y1))
                 scores.append(score)
 
@@ -108,8 +122,9 @@ class P430TiledBackend(UltralyticsBackend):
             if scores[index] < self.output_confidence:
                 continue
             a, b, c, d = boxes[index]
-            a, b = max(0., a), max(0., b)
-            c, d = min(REVIEW_WIDTH, c), min(REVIEW_HEIGHT, d)
+            min_x, min_y, max_x, max_y = (-left, -top, frame_w - left, frame_h - top) if self.include_full_frame else (0, 0, REVIEW_WIDTH, REVIEW_HEIGHT)
+            a, b = max(min_x, a), max(min_y, b)
+            c, d = min(max_x, c), min(max_y, d)
             if c > a and d > b:
                 predictions.append(RawDetection(0, scores[index], (left + a, top + b, left + c, top + d)))
         return tuple(predictions)

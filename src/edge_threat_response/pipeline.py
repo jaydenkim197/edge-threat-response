@@ -25,6 +25,7 @@ from .ports import (
     SnapshotResult,
     UnavailableSnapshot,
 )
+from .pair_policy import TrackedPairPolicy
 from .spatial import associate_person_knives
 from .state_machine import AlertStateMachine, StateTransition
 from .temporal import KOfNBuffer
@@ -42,6 +43,7 @@ class DecisionEvidence:
     confirmed: bool
     reasons: tuple[str, ...]
     holding_scores: tuple[float | None, ...] | None = None
+    pair_tracks: tuple[dict[str, object], ...] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         result = {
@@ -59,6 +61,8 @@ class DecisionEvidence:
         }
         if self.holding_scores is not None:
             result["holding_scores"] = list(self.holding_scores)
+        if self.pair_tracks is not None:
+            result["pair_tracks"] = list(self.pair_tracks)
         return result
 
 
@@ -118,6 +122,7 @@ class ThreatPipeline:
         self._state_machine = AlertStateMachine(
             rearm_clear_frames=config.rearm_clear_frames
         )
+        self._pair_policy = TrackedPairPolicy(config) if config.mode is AblationMode.B5 else None
         self._event_sequence = 0
         self._source_id: str | None = None
         self._last_frame_index: int | None = None
@@ -125,6 +130,8 @@ class ThreatPipeline:
 
     @property
     def state(self) -> AlertState:
+        if self._pair_policy is not None:
+            return self._pair_policy.state
         return self._state_machine.state
 
     def b3_may_enter_confirmed_next(self) -> bool:
@@ -141,31 +148,43 @@ class ThreatPipeline:
     def process(self, frame: FrameDetections) -> FrameResult:
         self._validate_sequence(frame)
         people, knives = self._reliable_detections(frame)
-        associations = associate_person_knives(
-            people,
-            knives,
-            policy=self.config.spatial_policy,
-            normalized_distance_threshold=self.config.normalized_distance_threshold,
-            expanded_person_ratio=self.config.expanded_person_ratio,
-        )
         has_knife = bool(knives)
-        holding_scores = None
-        if self.config.mode is AblationMode.B4:
-            assert self.relation is not None
-            holding_scores = self.relation(frame, associations)
-            score_row(frame, associations, holding_scores)
-            associations = tuple(replace(pair, associated=score is not None and score >= self.relation_threshold)
-                                 for pair, score in zip(associations, holding_scores))
-        has_association = any(item.associated for item in associations)
         knife_temporal = self._knife_temporal.update(has_knife)
-        association_temporal = self._association_temporal.update(has_association)
-        candidate, confirmed, reasons = _evaluate_policy(
-            self.config.mode,
-            has_knife=has_knife,
-            has_association=has_association,
-            knife_temporal=knife_temporal,
-            association_temporal=association_temporal,
-        )
+        holding_scores = None
+        pair_tracks = None
+        selected = None
+        if self._pair_policy is not None:
+            decision = self._pair_policy.process(people, knives, frame.timestamp_s)
+            associations, association_temporal = decision.associations, decision.temporal
+            transition, selected, pair_tracks = decision.transition, decision.selected, decision.details
+            candidate, confirmed = transition.candidate, transition.confirmed
+            reasons = ("tracked_person_knife_k_of_n",) if confirmed else ()
+            should_record = selected is not None
+        else:
+            associations = associate_person_knives(
+                people,
+                knives,
+                policy=self.config.spatial_policy,
+                normalized_distance_threshold=self.config.normalized_distance_threshold,
+                expanded_person_ratio=self.config.expanded_person_ratio,
+            )
+            if self.config.mode is AblationMode.B4:
+                assert self.relation is not None
+                holding_scores = self.relation(frame, associations)
+                score_row(frame, associations, holding_scores)
+                associations = tuple(replace(pair, associated=score is not None and score >= self.relation_threshold)
+                                     for pair, score in zip(associations, holding_scores))
+            has_association = any(item.associated for item in associations)
+            association_temporal = self._association_temporal.update(has_association)
+            candidate, confirmed, reasons = _evaluate_policy(
+                self.config.mode,
+                has_knife=has_knife,
+                has_association=has_association,
+                knife_temporal=knife_temporal,
+                association_temporal=association_temporal,
+            )
+            transition = self._state_machine.update(candidate=candidate, confirmed=confirmed)
+            should_record = transition.entered_confirmed
         evidence = DecisionEvidence(
             reliable_people=people,
             reliable_knives=knives,
@@ -176,18 +195,19 @@ class ThreatPipeline:
             confirmed=confirmed,
             reasons=reasons,
             holding_scores=holding_scores,
-        )
-        transition = self._state_machine.update(
-            candidate=candidate, confirmed=confirmed
+            pair_tracks=pair_tracks,
         )
         event: ThreatEvent | None = None
         errors: list[str] = []
 
-        if transition.entered_confirmed:
+        if should_record:
             self._event_sequence += 1
             event_id = self._make_event_id(frame)
             snapshot_result = self._capture_snapshot(event_id, frame, errors)
             associated = tuple(item for item in associations if item.associated)
+            if selected is None:
+                selected = min(associated, key=lambda item: item.normalized_distance
+                               if item.normalized_distance is not None else float("inf"), default=None)
             event = ThreatEvent(
                 schema_version=1,
                 event_id=event_id,
@@ -204,16 +224,7 @@ class ThreatPipeline:
                 reliable_person_count=len(people),
                 reliable_knife_count=len(knives),
                 associated_pair_count=len(associated),
-                selected_association=(
-                    min(
-                        associated,
-                        key=lambda item: item.normalized_distance
-                        if item.normalized_distance is not None
-                        else float("inf"),
-                    )
-                    if associated
-                    else None
-                ),
+                selected_association=selected,
                 snapshot_status=snapshot_result.status,
                 snapshot_path=snapshot_result.path,
                 snapshot_error=snapshot_result.error,

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import math
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any, Callable, Iterable, Iterator
+from threading import Event
+from typing import Any, Callable, Generator, Iterable, Iterator
 
 from .domain import FrameDetections
 from .ports import SnapshotResult
@@ -32,7 +33,8 @@ class OpenCVFrameSource:
     IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
     def __init__(
-        self, path: str | Path, *, source_id: str | None = None, sample_hz: float | None = None
+        self, path: str | Path, *, source_id: str | None = None, sample_hz: float | None = None,
+        from_s: float | None = None, until_s: float | None = None,
     ) -> None:
         self.path = Path(path)
         if not self.path.is_file():
@@ -41,11 +43,23 @@ class OpenCVFrameSource:
             not math.isfinite(sample_hz) or sample_hz <= 0 or self.path.suffix.lower() in self.IMAGE_SUFFIXES
         ):
             raise ValueError("Source-time sampling requires a video file and a positive finite rate.")
+        if from_s is not None or until_s is not None:
+            if sample_hz is None or any(value is not None and (not math.isfinite(value) or value < 0)
+                                        for value in (from_s, until_s)):
+                raise ValueError("File windows require sampled video and finite, nonnegative source times.")
+            if until_s is not None and until_s <= (from_s or 0.0):
+                raise ValueError("File window end must follow its start.")
         self.source_id = source_id or self.path.stem
         self.sample_hz = sample_hz
+        self.from_s, self.until_s = from_s, until_s
         self.stats = {}
 
     def __iter__(self) -> Iterator[FramePacket]:
+        return self._packets()
+
+    def _packets(
+        self, *, retrieve_selected_only: bool = False, stop: Event | None = None,
+    ) -> Generator[FramePacket, None, None]:
         try:
             import cv2
         except ImportError as exc:
@@ -58,10 +72,14 @@ class OpenCVFrameSource:
             return
 
         capture = cv2.VideoCapture(str(self.path))
-        if not capture.isOpened():
-            raise RuntimeError(f"OpenCV could not open video: {self.path}")
         try:
+            if not capture.isOpened():
+                raise RuntimeError(f"OpenCV could not open video: {self.path}")
             self.stats = {"decoded_frames": 0, "last_decoded_timestamp_s": None}
+            windowed = self.from_s is not None or self.until_s is not None
+            grab_only = windowed or retrieve_selected_only
+            if windowed:
+                self.stats.update(window_from_s=self.from_s, window_until_s=self.until_s)
             if self.sample_hz is None:
                 fps = float(capture.get(cv2.CAP_PROP_FPS))
                 if fps <= 0:
@@ -69,12 +87,17 @@ class OpenCVFrameSource:
             next_slot = 0
             last_timestamp_ms = -1.0
             frame_index = 0
-            while True:
-                ok, image = capture.read()
+            while stop is None or not stop.is_set():
+                if grab_only:
+                    ok, image = capture.grab(), None
+                else:
+                    ok, image = capture.read()
                 if not ok:
                     break
                 timestamp_ms = float(capture.get(cv2.CAP_PROP_POS_MSEC))
                 timestamp_s = timestamp_ms / 1000.0
+                if self.until_s is not None and timestamp_s >= self.until_s:
+                    break
                 self.stats.update(decoded_frames=frame_index + 1, last_decoded_timestamp_s=timestamp_s)
                 if self.sample_hz is None:
                     timestamp_s = timestamp_s if timestamp_ms > 0 else frame_index / fps
@@ -87,13 +110,55 @@ class OpenCVFrameSource:
                     if not math.isfinite(slot_position):
                         raise ValueError("Source timestamp and sampling rate exceed the supported range.")
                     slot = math.floor(slot_position)
-                    if slot >= next_slot:
+                    if slot >= next_slot and (self.from_s is None or timestamp_s >= self.from_s):
                         # Skip empty slots rather than repeat frames or alter source timestamps.
                         next_slot = slot + 1
+                        if grab_only:
+                            ok, image = capture.retrieve()
+                            if not ok:
+                                raise RuntimeError(f"Could not retrieve selected video frame {frame_index}.")
                         yield FramePacket(frame_index, timestamp_s, self.source_id, image)
                 frame_index += 1
         finally:
             capture.release()
+
+
+class PrefetchedFileSamples:
+    """One scheduled sample at a time, with decoding and release on one worker."""
+
+    def __init__(self, source: OpenCVFrameSource) -> None:
+        if source.sample_hz is None:
+            raise ValueError("File prefetch requires source-time sampling.")
+        self._stop = Event()
+        self._source = source._packets(retrieve_selected_only=True, stop=self._stop)
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="etr-file-decode")
+        self._pending: Future[FramePacket] | None = None
+        self.max_lookahead_depth = 0
+
+    def __enter__(self) -> PrefetchedFileSamples:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._stop.set()
+        if self._pending is not None:
+            self._pending.cancel()
+            self._pending = None
+        with self._worker:
+            # Finish or cancel any running grab before releasing its capture.
+            self._worker.submit(self._source.close).result()
+
+    def __iter__(self) -> Iterator[FramePacket]:
+        return self
+
+    def __next__(self) -> FramePacket:
+        pending = self._pending or self._worker.submit(next, self._source)
+        self._pending = None
+        return pending.result()
+
+    def prefetch(self) -> None:
+        if self._pending is None:
+            self._pending = self._worker.submit(next, self._source)
+            self.max_lookahead_depth = 1
 
 
 class RTSPFrameSource:

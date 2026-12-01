@@ -24,6 +24,11 @@ class PipelineConfig:
     temporal_k: int
     temporal_n: int
     rearm_clear_frames: int
+    pair_track_max_age_s: float = 2.0
+    pair_vote_max_gap_s: float = 0.75
+    wrist_min_confidence: float = 0.27
+    wrist_max_distance_ratio: float = 0.06
+    guard_wrist_rearm: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -88,6 +93,16 @@ class PipelineConfig:
             raise ValueError("K-of-N requires temporal_k <= temporal_n.")
         if _is_not_positive_int(self.rearm_clear_frames):
             raise ValueError("rearm_clear_frames must be a positive integer.")
+        for name in ("pair_track_max_age_s", "pair_vote_max_gap_s", "wrist_min_confidence", "wrist_max_distance_ratio"):
+            value = getattr(self, name)
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive.")
+        if self.pair_vote_max_gap_s > self.pair_track_max_age_s:
+            raise ValueError("Pair vote gap must fit the pair tracking lifetime.")
+        if self.wrist_min_confidence > 1 or self.wrist_max_distance_ratio > 1:
+            raise ValueError("Wrist confidence and distance ratio must be in (0, 1].")
+        if not isinstance(self.guard_wrist_rearm, bool):
+            raise ValueError("guard_wrist_rearm must be boolean.")
 
     def for_mode(self, mode: AblationMode) -> "PipelineConfig":
         return replace(self, mode=mode)
@@ -99,6 +114,7 @@ class PipelineConfig:
             spatial = _require_dict(data, "spatial")
             temporal = _require_dict(data, "temporal")
             state_machine = _require_dict(data, "state_machine")
+            tracking = _require_dict(data, "pair_tracking") if "pair_tracking" in data else {}
             schema_version = data["schema_version"]
             if schema_version == 1:
                 spatial_policy = SpatialPolicy.DISTANCE_AND_EXPANDED_BBOX
@@ -128,6 +144,11 @@ class PipelineConfig:
                 temporal_k=temporal["k"],
                 temporal_n=temporal["n"],
                 rearm_clear_frames=state_machine["rearm_clear_frames"],
+                pair_track_max_age_s=tracking.get("max_age_s", 2.0),
+                pair_vote_max_gap_s=tracking.get("vote_max_gap_s", 0.75),
+                wrist_min_confidence=tracking.get("wrist_min_confidence", 0.27),
+                wrist_max_distance_ratio=tracking.get("wrist_max_distance_ratio", 0.06),
+                guard_wrist_rearm=tracking.get("guard_wrist_rearm", False),
             )
         except KeyError as exc:
             raise ValueError(f"Missing pipeline config field: {exc.args[0]}") from exc

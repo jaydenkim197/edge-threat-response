@@ -15,6 +15,7 @@ from edge_threat_response.detector import (
     UltralyticsBackend,
 )
 from edge_threat_response.domain import FrameStatus
+from edge_threat_response.replay import _parse_detection
 
 
 class DetectorAdapterTests(unittest.TestCase):
@@ -131,6 +132,23 @@ class DetectorAdapterTests(unittest.TestCase):
         self.assertEqual(1, len(result))
         self.assertEqual(0, result[0].class_id)
         self.assertEqual((1.0, 2.0, 10.0, 20.0), result[0].bbox_xyxy)
+
+    def test_opt_in_pose_wrists_preserve_person_detection_and_replay(self):
+        points = [[0, 0, 0] for _ in range(17)]
+        points[9], points[10] = [52, 81, .96], [71, 82, .30]
+        boxes = SimpleNamespace(xyxy=[[14, 20, 110, 180]], conf=[.75], cls=[0])
+        model = SimpleNamespace(task="pose", predict=Mock(return_value=[
+            SimpleNamespace(boxes=boxes, keypoints=SimpleNamespace(data=[points]))
+        ]))
+        backend = UltralyticsBackend("fixture.pt", model_factory=lambda _: model, wrist_keypoints=True)
+        detector = MappedDetector("person", backend, {0: "person"})
+        frame = detector.infer("image")
+        self.assertIs(frame.status, FrameStatus.VALID)
+        person, = frame.detections
+        self.assertEqual(((52, 81, .96), (71, 82, .30)), person.wrists)
+        self.assertEqual(person, _parse_detection(person.to_dict()))
+        model.task = "detect"
+        self.assertIs(detector.infer("image").status, FrameStatus.DETECTOR_ERROR)
 
     def test_explicit_cuda_graph_wraps_only_native_cuda_predictor_once(self):
         for kind, device in (("pt", "cuda"), ("onnx", "cuda"), ("pt", "cpu")):

@@ -264,12 +264,12 @@ def evaluate(truth_path, run_dir, detector_config, pipeline_config, output_dir, 
     if replay_dir is not None:
         replay = read_json(replay_dir / "summary.json")
         if (replay["input_sha256"] != runtime["detections_sha256"] or replay["config_sha256"] != pipeline_hash
-                or replay["mode"] != "B3" or replay["frame_count"] != len(logs)):
-            raise ValueError("B3 replay does not use the same detection stream and pipeline configuration.")
+                or replay["mode"] not in {"B3", "B5"} or replay["frame_count"] != len(logs)):
+            raise ValueError("Association replay does not match the detection stream and pipeline configuration.")
         mode = replay["mode"]
         decisions_path = replay_dir / "frames.jsonl"
         if not decisions_path.is_file():
-            raise ValueError("B3 replay is missing frames.jsonl.")
+            raise ValueError("Association replay is missing frames.jsonl.")
     decisions = decision_rows(decisions_path, predictions, truth["source_id"], mode)
     objects, object_rows = box_metrics(truth, predictions, thresholds, candidate_floors, sample_hz)
     onset, onset_rows = onset_metrics(truth, predictions, decisions, thresholds, sample_hz)
@@ -309,7 +309,7 @@ def main(argv=None):
     parser.add_argument("--detector-config", type=Path, required=True)
     parser.add_argument("--pipeline-config", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--replay-dir", type=Path, help="B3 replay mode directory if the detector ran without decisions.")
+    parser.add_argument("--replay-dir", type=Path, help="B3 or B5 replay mode directory when the detector ran without decisions.")
     args = parser.parse_args(argv)
     try:
         report = evaluate(args.truth, args.run_dir, args.detector_config, args.pipeline_config,

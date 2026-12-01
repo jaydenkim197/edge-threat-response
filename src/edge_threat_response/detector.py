@@ -16,6 +16,7 @@ class RawDetection:
     class_id: int
     confidence: float
     bbox_xyxy: tuple[float, float, float, float]
+    wrists: tuple[tuple[float, float, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,7 @@ class MappedDetector:
                         confidence=item.confidence,
                         bbox=BBox(*item.bbox_xyxy),
                         detection_id=f"{self.component_id}:{index}",
+                        wrists=item.wrists,
                     )
                 )
             return DetectorInference(
@@ -209,29 +211,33 @@ class UltralyticsBackend:
         predict_arguments: dict[str, object] | None = None,
         model_factory: Callable[[str], Any] | None = None,
         cuda_graph: bool = False,
+        wrist_keypoints: bool = False,
     ) -> None:
         self.weights = str(weights)
         self.predict_arguments = dict(predict_arguments or {})
         self._model_factory = model_factory
         self._model: Any | None = None
         self._install_cuda_graph = cuda_graph
+        self._wrist_keypoints = wrist_keypoints
 
     def predict(self, image: Any) -> Iterable[RawDetection]:
         arguments = {"verbose": False, **self.predict_arguments}
         results = self._predict(image, arguments)
         if not results:
             return ()
-        return _raw_detections(results[0])
+        return _raw_detections(results[0], wrist_keypoints=self._wrist_keypoints)
 
     def predict_batch(self, images: list[Any]) -> tuple[tuple[RawDetection, ...], ...]:
         arguments = {"verbose": False, **self.predict_arguments, "batch": len(images)}
         results = self._predict(images, arguments)
         if len(results) != len(images):
             raise RuntimeError("Ultralytics returned a different number of results than input images.")
-        return tuple(_raw_detections(result) for result in results)
+        return tuple(_raw_detections(result, wrist_keypoints=self._wrist_keypoints) for result in results)
 
     def _predict(self, source: Any, arguments: dict[str, object]) -> Any:
         model = self._get_model()
+        if self._wrist_keypoints and getattr(model, "task", None) != "pose":
+            raise ValueError("Wrist evidence requires a COCO pose checkpoint.")
         results = model.predict(source=source, **arguments)
         if self._install_cuda_graph:
             from .cuda_graph import FixedCudaGraphForward
@@ -254,7 +260,7 @@ class UltralyticsBackend:
         return self._model
 
 
-def _raw_detections(result: Any) -> tuple[RawDetection, ...]:
+def _raw_detections(result: Any, *, wrist_keypoints: bool = False) -> tuple[RawDetection, ...]:
     boxes = getattr(result, "boxes", None)
     if boxes is None:
         return ()
@@ -263,13 +269,23 @@ def _raw_detections(result: Any) -> tuple[RawDetection, ...]:
     classes = _to_values(getattr(boxes, "cls"))
     if not (len(xyxy) == len(confidences) == len(classes)):
         raise RuntimeError("Ultralytics result arrays have inconsistent lengths.")
+    wrists = [()] * len(xyxy)
+    if wrist_keypoints and xyxy:
+        keypoints = getattr(getattr(result, "keypoints", None), "data", None)
+        if keypoints is None:
+            raise ValueError("Missing pose keypoints for detected people.")
+        rows = _to_rows(keypoints)
+        if len(rows) != len(xyxy) or any(len(row) != 17 or len(row[9]) != 3 or len(row[10]) != 3 for row in rows):
+            raise ValueError("Expected 17 COCO keypoints per person with pixel coordinates and confidence.")
+        wrists = [tuple(tuple(float(value) for value in row[index]) for index in (9, 10)) for row in rows]
     return tuple(
         RawDetection(
             class_id=int(class_id),
             confidence=float(confidence),
             bbox_xyxy=tuple(float(value) for value in coordinates),
+            wrists=points,
         )
-        for coordinates, confidence, class_id in zip(xyxy, confidences, classes)
+        for coordinates, confidence, class_id, points in zip(xyxy, confidences, classes, wrists, strict=True)
     )
 
 def _to_rows(value: Any) -> list[list[float]]:

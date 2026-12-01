@@ -1,14 +1,16 @@
 import json
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from threading import Event
-from unittest.mock import patch
+from threading import Event, current_thread, enumerate as all_threads
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from edge_threat_response.config import load_pipeline_config
 from edge_threat_response.detector import CallableBackend, MappedDetector, RawDetection
-from edge_threat_response.media import CurrentFrameSnapshot, FramePacket, IterableFrameSource
+from edge_threat_response.media import CurrentFrameSnapshot, FramePacket, IterableFrameSource, OpenCVFrameSource
 from edge_threat_response.runtime import _distribution, run_detection_stream, run_live_pipeline
 
 
@@ -61,6 +63,140 @@ class RuntimeIntegrationTests(unittest.TestCase):
             self.assertAlmostEqual(300, ticks[0]["source_due_to_output_ms"])
             self.assertAlmostEqual(50, ticks[-1]["source_due_to_output_ms"])
             self.assertAlmostEqual(600, playback["warmup_ms"])
+
+    def test_prefetch_overlaps_decode_and_preserves_sample_order_and_logs(self):
+        config = load_pipeline_config(PIPELINE_CONFIG)
+        timestamps = [0.0, 100.0, 250.0, 251.0, 499.0, 520.0, 1001.0]
+        selected = [0, 2, 5, 6]
+        second_ready = Event()
+        resumed = [False]
+        captured_on, released_on = [], []
+        now = [30.0]
+
+        def advance(seconds):
+            now[0] += seconds
+
+        def predictions(image):
+            if image == 0:
+                if resumed[0]:
+                    self.assertTrue(second_ready.wait(2), "next sample did not decode during inference")
+                    self.assertEqual(2, prefetched.retrieve.call_count)
+                else:
+                    self.assertFalse(second_ready.is_set(), "lookahead started during warmup")
+                    resumed[0] = True
+            return ()
+
+        def retrieve(index):
+            captured_on.append(current_thread())
+            if index == 2:
+                second_ready.set()
+            return True, index
+
+        sequential = Mock()
+        sequential.isOpened.return_value = True
+        sequential.read.side_effect = [(True, i) for i in range(len(timestamps))] + [(False, None)]
+        sequential.get.side_effect = timestamps
+        prefetched = Mock()
+        prefetched.isOpened.return_value = True
+        prefetched.grab.side_effect = [True] * len(timestamps) + [False]
+        prefetched.get.side_effect = timestamps
+        retrieve_indices = iter(selected)
+        prefetched.retrieve.side_effect = lambda: retrieve(next(retrieve_indices))
+        prefetched.release.side_effect = lambda: released_on.append(current_thread())
+        fake_cv2 = SimpleNamespace(VideoCapture=Mock(side_effect=[sequential, prefetched]), CAP_PROP_POS_MSEC=0)
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(sys.modules, {"cv2": fake_cv2}), \
+                patch("edge_threat_response.runtime.time.perf_counter", side_effect=lambda: now[0]), \
+                patch("edge_threat_response.runtime.time.sleep", side_effect=advance):
+            root = Path(temporary)
+            media = root / "input.mp4"
+            media.touch()
+            source = lambda: OpenCVFrameSource(media, sample_hz=4)
+            plain_detector = MappedDetector("empty", CallableBackend(lambda image: ()), {0: "knife"})
+            detector = MappedDetector("empty", CallableBackend(predictions), {0: "knife"})
+            plain = run_live_pipeline(source(), plain_detector, config, output_dir=root / "plain", pace_hz=4)
+            run = run_live_pipeline(source(), detector, config, output_dir=root / "prefetched", pace_hz=4,
+                                    prefetch_file=True)
+            for name in ("detections.jsonl", "decisions.jsonl"):
+                self.assertEqual((root / "plain" / name).read_bytes(), (root / "prefetched" / name).read_bytes())
+            ticks = [json.loads(line) for line in (root / "prefetched" / "latency.jsonl").read_text().splitlines()]
+            self.assertEqual(list(zip(selected, (0.0, .25, .52, 1.001))),
+                             [(tick["frame_index"], tick["timestamp_s"]) for tick in ticks])
+            self.assertEqual(0, run["file_playback_1x"]["samples_over_one_period"])
+            self.assertEqual(1, run["file_playback_1x"]["application_queue_max_depth"])
+            self.assertTrue(run["file_playback_1x"]["file_prefetch"])
+            self.assertNotIn("file_prefetch", plain["file_playback_1x"])
+            self.assertEqual(4, prefetched.retrieve.call_count)
+            prefetched.read.assert_not_called()
+            self.assertEqual([captured_on[0]], released_on)
+            self.assertTrue(all(t is captured_on[0] for t in captured_on))
+            self.assertNotIn(captured_on[0], all_threads())
+
+    def test_prefetch_propagates_decode_failure_and_releases_worker(self):
+        config = load_pipeline_config(PIPELINE_CONFIG)
+        detector = MappedDetector("empty", CallableBackend(lambda image: ()), {0: "knife"})
+        capture = Mock()
+        capture.isOpened.return_value = True
+        capture.grab.side_effect = [True, True]
+        capture.get.side_effect = [500.0, 750.0]
+        capture.retrieve.side_effect = [(True, object()), (False, None)]
+        released_on = []
+        capture.release.side_effect = lambda: released_on.append(current_thread())
+        fake_cv2 = SimpleNamespace(VideoCapture=Mock(return_value=capture), CAP_PROP_POS_MSEC=0)
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(sys.modules, {"cv2": fake_cv2}):
+            output = Path(temporary) / "out"
+            media = Path(temporary) / "input.mp4"
+            media.touch()
+            with self.assertRaisesRegex(RuntimeError, "Could not retrieve selected video frame 1"):
+                run_live_pipeline(OpenCVFrameSource(media, sample_hz=4), detector, config, output_dir=output,
+                                  pace_hz=4, prefetch_file=True)
+            self.assertEqual(0, json.loads((output / "detections.jsonl").read_text())["frame_index"])
+            self.assertFalse((output / "summary.json").exists())
+        capture.release.assert_called_once_with()
+        self.assertNotIn(released_on[0], all_threads())
+
+    def test_prefetch_keeps_frame_limit_and_closes_on_consumer_error(self):
+        config = load_pipeline_config(PIPELINE_CONFIG)
+        detector = MappedDetector("empty", CallableBackend(lambda image: ()), {0: "knife"})
+        for broken_consumer in (False, True):
+            with self.subTest(broken_consumer=broken_consumer), tempfile.TemporaryDirectory() as temporary:
+                next_started = Event()
+                released_on = []
+                main_thread = current_thread()
+                capture = Mock()
+                capture.isOpened.return_value = True
+                capture.grab.side_effect = [True, True]
+                capture.get.side_effect = [0.0, 250.0]
+                capture.release.side_effect = lambda: released_on.append(current_thread())
+
+                def retrieve():
+                    if capture.retrieve.call_count == 2:
+                        next_started.set()
+                    return True, object()
+
+                def consumer(*args, **kwargs):
+                    self.assertTrue(next_started.wait(2))
+                    raise RuntimeError("injected consumer failure")
+
+                capture.retrieve.side_effect = retrieve
+                media = Path(temporary) / "input.mp4"
+                media.touch()
+                source = OpenCVFrameSource(media, sample_hz=4)
+                output = Path(temporary) / "out"
+                fake_cv2 = SimpleNamespace(VideoCapture=Mock(return_value=capture), CAP_PROP_POS_MSEC=0)
+                with patch.dict(sys.modules, {"cv2": fake_cv2}):
+                    if broken_consumer:
+                        with patch("edge_threat_response.runtime.process_live_frame", side_effect=consumer), \
+                                self.assertRaisesRegex(RuntimeError, "injected consumer failure"):
+                            run_live_pipeline(source, detector, config, output_dir=output, pace_hz=4, prefetch_file=True)
+                    else:
+                        result = run_live_pipeline(source, detector, config, output_dir=output, pace_hz=4,
+                                                   prefetch_file=True, max_frames=1)
+                        self.assertEqual(1, result["frame_count"])
+                        self.assertEqual(0, result["file_playback_1x"]["application_queue_max_depth"])
+                self.assertEqual(2 if broken_consumer else 1, capture.retrieve.call_count)
+                capture.release.assert_called_once_with()
+                self.assertIsNot(main_thread, released_on[0])
+                self.assertNotIn(released_on[0], all_threads())
 
     def test_existing_output_is_preserved_before_reading_frames(self):
         config = load_pipeline_config(PIPELINE_CONFIG)

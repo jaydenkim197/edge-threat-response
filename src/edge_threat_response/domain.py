@@ -25,6 +25,7 @@ class AblationMode(str, Enum):
     B2 = "B2"
     B3 = "B3"
     B4 = "B4"
+    B5 = "B5"
 
 
 BASE_ABLATION_MODES = (AblationMode.B0, AblationMode.B1, AblationMode.B2, AblationMode.B3)
@@ -91,8 +92,15 @@ class Detection:
     confidence: float
     bbox: BBox
     detection_id: str | None = None
+    wrists: tuple[tuple[float, float, float], ...] = ()
 
     def __post_init__(self) -> None:
+        if self.wrists and (self.label != "person" or len(self.wrists) != 2 or any(
+            not isinstance(point, tuple) or len(point) != 3
+            or any(type(value) not in (int, float) or not math.isfinite(value) for value in point)
+            or point[0] < 0 or point[1] < 0 or not 0 <= point[2] <= 1 for point in self.wrists
+        )):
+            raise ValueError("Wrists must be the person's two original-pixel (x, y, confidence) points.")
         if not isinstance(self.label, str):
             raise ValueError("Detection label must be a string.")
         if not self.label.strip():
@@ -111,6 +119,7 @@ class Detection:
             "confidence": self.confidence,
             "bbox_xyxy": self.bbox.to_list(),
             "detection_id": self.detection_id,
+            **({"wrists": [list(point) for point in self.wrists]} if self.wrists else {}),
         }
 
 
