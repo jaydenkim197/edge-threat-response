@@ -1,5 +1,11 @@
 # Context-Aware Edge Threat Detection System - Development Log
 
+## 2026-12-01 — US Mock Attack 및 P430 QA 보존
+
+- 연구실 서버에서 US Mock Attack의 고정 배포본을 직접 받았다. PC13의 1,485,019,798바이트 원본과 SHA-256이 일치했고 ZIP CRC로 10,298개 항목을 검사했다. P430 QA는 원본과 동일한 ZIP을 옮겨 기준 커밋의 파일에 패치를 적용하고 변경 파일 6개를 대조했다.
+- CCTV-only 전송 ZIP은 이미지와 라벨 각 1,406개 및 명세 4개의 서버 사본을 SHA-256으로 확인했다. M2 전송 ZIP은 `labels.cache` 한 개를 제외한 29,465개의 일치 사본을 서버와 보호 보관본에서 확인했다.
+- 과거 검수 스냅샷은 별도 보존 대상으로 남았다. 이전 운영 DB와 명세를 복원하는 작업에 활용할 때 PC13의 해당 폴더를 유지한다. 검수 예약 작업, 바인딩과 Funnel은 종료 상태다. [이관·보관 위치](lab-gpu-training-plan.md#pc1114-자료-전달과-검증)
+
 ## 2026-12-01 — PC13 초기 검수 DB와 공급자 원본 추가 이관
 
 - PC13의 `pc13-migration-20261003.sqlite3`, Catargiu v11 YOLOv8 ZIP, Dangerous Items VOC ZIP을 연구실 서버의 비공개 보관본에서 원본 SHA-256과 대조했다. SQLite 무결성과 판정 6건·이력 40건, 두 ZIP의 CRC 검사를 통과했다.
