@@ -9,7 +9,8 @@
 | 비교 구성 | 동일 가중치의 전체 화면과 병목에 맞춘 A 개선, 동일 검출을 입력으로 한 B 비교. 기존 다섯 모드와 실제 Holding 신규 학습의 전수 비교는 이번 필수 조건에서 제외한다. | `DECISION` |
 | 결과 시연 | 실제 실행으로 영상과 근거 로그를 제작한다. 실물 시연과 GPIO는 이번 제출 필수 조건에서 제외한다. Jetson은 실기기 별도 측정이 필요한 목표 플랫폼이다. | `DECISION` |
 | 보호 평가 | 기존 11/24 영상의 원본 계보와 독립 검수가 확인되면 동결된 조건으로 실행한다. 이미 개발에 쓰인 원본은 탐색 범위로 유지한다. | 보호 절차 `DECISION` |
-| 현재 후보와 한계 | 비교한 checkpoint·threshold·분석 주기, 목표 판정과 확인하지 못한 항목은 측정일과 함께 기록한다. | [현재 Verification](verification.md) |
+| 현재 연구 프로파일 | D1 전체 화면+6타일, COCO YOLO26n Pose와 B5를 4 Hz에서 사용한다. 편집본에서 두 B5가 적시 4/5였고, D1의 알림 정밀도가 5/23으로 더 높았다. 4K HEVC의 하드웨어 입력·한 샘플 미리 읽기로 원본 처리 시간 기준을 충족한 범위는 실측에 기록한다. | 프로파일 `DECISION` · [실측](verification.md) |
+| 재알림 억제 | 개발 클립에서 이득이 없고 같은 검출 로그의 사후 시험에서 정밀도 개선과 함께 D1 적시 재현율이 4/5→3/5로 감소했다. 현재 B5는 `guard_wrist_rearm=false`로 사용한다. | `DECISION` · [실측](verification.md) |
 
 [Master Project Plan](project-plan.md) · [평가 규칙](controlled-experiment-protocol.md) · [개발 기록](development-log.md)
 

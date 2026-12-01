@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Event
-from typing import Any, Callable, Generator, Iterable, Iterator
+from typing import Any, Callable, Generator, Iterable, Iterator, Protocol, runtime_checkable
 
 from .domain import FrameDetections
 from .ports import SnapshotResult
@@ -21,12 +21,27 @@ class FramePacket:
     captured_at_monotonic: float | None = None
 
 
+@runtime_checkable
+class SampledFileSource(Protocol):
+    @property
+    def sample_hz(self) -> float | None: ...
+
+    def prefetch_packets(self, stop: Event) -> Generator[FramePacket, None, None]: ...
+
+
 class IterableFrameSource:
     def __init__(self, frames: Iterable[FramePacket]) -> None:
         self.frames = tuple(frames)
 
     def __iter__(self) -> Iterator[FramePacket]:
         return iter(self.frames)
+
+
+def _source_sample_slot(timestamp_s: float, sample_hz: float) -> int:
+    position = math.nextafter(timestamp_s * sample_hz, math.inf)
+    if not math.isfinite(position):
+        raise ValueError("Source timestamp and sampling rate exceed the supported range.")
+    return math.floor(position)
 
 
 class OpenCVFrameSource:
@@ -56,6 +71,9 @@ class OpenCVFrameSource:
 
     def __iter__(self) -> Iterator[FramePacket]:
         return self._packets()
+
+    def prefetch_packets(self, stop: Event) -> Generator[FramePacket, None, None]:
+        return self._packets(retrieve_selected_only=True, stop=stop)
 
     def _packets(
         self, *, retrieve_selected_only: bool = False, stop: Event | None = None,
@@ -106,10 +124,7 @@ class OpenCVFrameSource:
                     if not math.isfinite(timestamp_ms) or timestamp_ms < 0 or timestamp_ms <= last_timestamp_ms:
                         raise ValueError(f"Source-time sampling requires increasing decoder timestamps (frame {frame_index}).")
                     last_timestamp_ms = timestamp_ms
-                    slot_position = math.nextafter(timestamp_s * self.sample_hz, math.inf)
-                    if not math.isfinite(slot_position):
-                        raise ValueError("Source timestamp and sampling rate exceed the supported range.")
-                    slot = math.floor(slot_position)
+                    slot = _source_sample_slot(timestamp_s, self.sample_hz)
                     if slot >= next_slot and (self.from_s is None or timestamp_s >= self.from_s):
                         # Skip empty slots rather than repeat frames or alter source timestamps.
                         next_slot = slot + 1
@@ -126,11 +141,11 @@ class OpenCVFrameSource:
 class PrefetchedFileSamples:
     """One scheduled sample at a time, with decoding and release on one worker."""
 
-    def __init__(self, source: OpenCVFrameSource) -> None:
+    def __init__(self, source: SampledFileSource) -> None:
         if source.sample_hz is None:
             raise ValueError("File prefetch requires source-time sampling.")
         self._stop = Event()
-        self._source = source._packets(retrieve_selected_only=True, stop=self._stop)
+        self._source = source.prefetch_packets(self._stop)
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="etr-file-decode")
         self._pending: Future[FramePacket] | None = None
         self.max_lookahead_depth = 0

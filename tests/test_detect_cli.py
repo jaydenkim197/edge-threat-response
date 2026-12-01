@@ -25,6 +25,16 @@ class DetectionCliReadinessTests(unittest.TestCase):
                     "--pipeline-config", "pipeline.json", "--output-dir", "unused"]))
                 self.assertIn(expected, stderr.getvalue())
 
+    def test_native_file_decoder_requires_a_sampled_paced_file(self):
+        for source, expected in (
+            (["--input", "a.mp4", "--sample-hz", "4"], "--nvdec-hevc-file requires --pace-1x"),
+            (["--rtsp-env", "CCTV_URL", "--sample-hz", "4", "--pace-1x"], "--pace-1x requires a file input"),
+        ):
+            with self.subTest(source=source), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(2, run_main([*source, "--nvdec-hevc-file", "--detector-config", "detector.json",
+                    "--pipeline-config", "pipeline.json", "--output-dir", "unused"]))
+                self.assertIn(expected, stderr.getvalue())
+
     def test_source_time_sampling_records_original_indices_timestamps_and_policy(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

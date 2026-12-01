@@ -7,7 +7,7 @@ import statistics
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from itertools import islice
@@ -16,7 +16,7 @@ from typing import ContextManager, Iterable
 from .config import PipelineConfig
 from .detector import CanonicalDetector, DetectorInference
 from .domain import AblationMode, FrameDetections, FrameStatus
-from .media import CurrentFrameSnapshot, FramePacket, OpenCVFrameSource, PrefetchedFileSamples
+from .media import CurrentFrameSnapshot, FramePacket, PrefetchedFileSamples, SampledFileSource
 from .pipeline import FrameResult, ThreatPipeline
 from .ports import AlarmPort, JsonlEventRecorder, MockAlarm, RecordingAlarm
 from .relations import RelationProvider
@@ -116,7 +116,7 @@ def run_live_pipeline(
         raise ValueError("max_frames must be positive.")
     if pace_hz is not None and (not math.isfinite(pace_hz) or pace_hz <= 0):
         raise ValueError("Paced playback requires a positive finite sampling rate.")
-    if prefetch_file and (pace_hz is None or not isinstance(frames, OpenCVFrameSource) or frames.sample_hz != pace_hz):
+    if prefetch_file and (pace_hz is None or not isinstance(frames, SampledFileSource) or frames.sample_hz != pace_hz):
         raise ValueError("File prefetch requires a video file sampled at its paced playback rate.")
     if parallel_jpeg and config.mode is not AblationMode.B3:
         raise ValueError("Parallel JPEG requires the B3 pipeline.")
@@ -139,13 +139,18 @@ def run_live_pipeline(
           (output_dir/"latency.jsonl").open("x",encoding="utf-8") as latencies,
           encoder_context as encoder,
           (alarm_context if alarm_context is not None else nullcontext()) as alarm_driver,
-          file_context as file_samples):
+          file_context as file_samples,
+          ExitStack() as source_cleanup):
         alarm = MockAlarm() if alarm_driver is None else RecordingAlarm(alarm_driver)
         pipeline = ThreatPipeline(
             config, alarm=alarm, recorder=recorder, snapshot=snapshot,
             relation=relation, relation_threshold=relation_threshold,
         )
-        for packet in islice(frames if file_samples is None else file_samples,max_frames):
+        packets = iter(frames if file_samples is None else file_samples)
+        close_source = getattr(packets, "close", None)
+        if close_source is not None:
+            source_cleanup.callback(close_source)
+        for packet in islice(packets,max_frames):
             due = None
             if pace_hz is not None:
                 if playback_started is None:
@@ -223,13 +228,22 @@ def _paced_playback_summary(samples, sample_hz, warmup_ms, capture, elapsed_s, *
     windows = {}
     for timestamp, lag in samples:
         windows.setdefault(math.floor((timestamp - samples[0][0]) / 60), []).append(lag)
+    timing_scope = ("first decoded sample and one model warmup precede timing; includes subsequent decode, detector, "
+                    "decision, actions and detection/decision log flushes; excludes media rendering")
+    if "appsink_max_buffers" in capture:
+        timing_scope = ("first sampled packet and one model warmup precede timing; decoder may fill its bounded appsink "
+                        "during warmup; includes concurrent decode, detector, decision, actions and detection/decision "
+                        "log flushes; excludes media rendering")
     return {
-        "sample_hz": sample_hz, "source_clock": "OpenCV file timestamps; scheduled at 1x",
-        "timing_scope": "first decoded sample and one model warmup precede timing; includes subsequent decode, detector, decision, actions and detection/decision log flushes; excludes media rendering",
+        "sample_hz": sample_hz, "source_clock": capture.get("source_clock", "OpenCV file timestamps; scheduled at 1x"),
+        "timing_scope": timing_scope,
         "warmup_ms": warmup_ms, "wall_elapsed_s": elapsed_s, "first_sample_s": samples[0][0], "last_sample_s": samples[-1][0],
         "scheduled_slot_count": expected_slots, "processed_slot_count": len(slots),
         "missing_slots": expected_slots - len(slots), "application_queue_max_depth": lookahead_depth or 0,
         **({"file_prefetch": True} if lookahead_depth is not None else {}),
+        **({"appsink_raw_frame_capacity": capture["appsink_max_buffers"],
+            "sampled_packet_lookahead_capacity": int(lookahead_depth is not None)}
+           if "appsink_max_buffers" in capture else {}),
         "samples_over_one_period": sum(lag > interval_ms for _, lag in samples),
         "output_lag_ms": _distribution([lag for _, lag in samples]),
         "minute_windows": [{"start_s": samples[0][0] + minute * 60, "sample_count": len(lags),

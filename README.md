@@ -15,6 +15,8 @@
 
 `ca577ca`의 P430 편집본 실측은 전체 화면과 6타일 B3의 4 Hz 기준선이다. 두 구성의 2초 이내 올바른 알림은 2/5건이었고 정밀도는 전체 5/9, 타일 3/14였다. 이어서 MIX70·D1·저편향 가중치와 전체 화면+6타일을 개발 자료에서 비교했다. 새 B5는 손목 근접 단서를 선택적으로 사용하고 같은 사람–칼 관계끼리만 관측과 재경보 상태를 누적한다. [실험 결과와 한계](docs/verification.md)
 
+현재 연구 프로파일은 **D1 전체 화면+6타일, YOLO26n Pose, 관계별 B5, 4 Hz**다. 1080p 편집본의 실제 출력에서 2초 내 올바른 알림이 4/5, 알림 정밀도가 5/23이었다. 두 정확도 목표는 미달했다. P430 4K HEVC 원본은 Jetson의 NVDEC와 한 샘플 미리 읽기를 사용한다. [성능과 적용 범위](docs/verification.md)
+
 ## 실행
 
 Python 3.10 이상과 OpenCV, PyTorch/torchvision, Ultralytics가 설치된 환경을 사용한다. 영상, 가중치 및 생성 결과는 접근이 허용된 로컬 위치에 두고 가중치 경로와 클래스 ID는 각 검출 설정에 기록한다. PC와 Jetson의 ML 런타임은 각 장비에 맞는 구성을 사용한다.
@@ -27,6 +29,18 @@ python -m edge_threat_response.evaluate_cli --help
 ```
 
 설치형 CLI는 `etr-detect`(검출), `etr-run`(검출·판단·스냅샷), `etr-replay`(동일 검출 재판단), `etr-evaluate`(사건 정량 평가)다. 개발용 모듈 실행과 설치형 명령, 평가 입력 규격 및 현재 비교의 재실행 조건은 [평가 절차](docs/controlled-experiment-protocol.md)와 [검증 기록](docs/verification.md)을 따른다. `python -m unittest discover -s tests -v`로 저장소 테스트를 실행한다.
+
+Jetson에서 승인된 단일 HEVC 트랙 MP4를 같은 설정으로 실행한다. `VIDEO`에는 원본 파일 경로를 지정하고 D1 및 Pose 가중치를 검출 설정에 기록한 경로에 둔다. 하드웨어 입력은 보드의 GStreamer·PyGObject·NVIDIA 플러그인을 사용한다. [D1 검출 설정](configs/detection/p430-cctv-d1-hybrid.json) · [D1 B5 설정](configs/replay/p430-cctv-b5-d1.json)
+
+```bash
+export PYTHONPATH=src OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 YOLO_AUTOINSTALL=false
+VIDEO=/authorized/path/P430-00-133428-134839.mp4
+.venv-orin/bin/etr-run --input "$VIDEO" --source-id p430-20261124-native \
+  --sample-hz 4 --pace-1x --nvdec-hevc-file --prefetch-file \
+  --detector-config configs/detection/p430-cctv-d1-hybrid.json \
+  --pipeline-config configs/replay/p430-cctv-b5-d1.json \
+  --output-dir runs/p430-d1-b5-native-reproduction
+```
 
 ## 기준 문서
 

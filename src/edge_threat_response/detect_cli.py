@@ -103,6 +103,8 @@ def build_run_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pace-1x", action="store_true", help="Pace a sampled file to its source clock and record deadline lag.")
     parser.add_argument("--prefetch-file", action="store_true",
                         help="Overlap decoding the next sample with inference during 1x file playback.")
+    parser.add_argument("--nvdec-hevc-file", action="store_true",
+                        help="Decode a sampled HEVC MP4 using installed Jetson GStreamer plugins.")
     parser.add_argument(
         "--parallel-jpeg", action="store_true",
         help="Overlap candidate B3 snapshot encoding with inference; save only confirmed events.",
@@ -154,6 +156,8 @@ def run_main(argv: Sequence[str] | None = None) -> int:
             raise ValueError("--pace-1x requires a file input and --sample-hz.")
         if args.prefetch_file and not args.pace_1x:
             raise ValueError("--prefetch-file requires --pace-1x with a sampled local video.")
+        if args.nvdec_hevc_file and not args.pace_1x:
+            raise ValueError("--nvdec-hevc-file requires --pace-1x with a sampled local HEVC MP4.")
         detector_config = DetectorConfig.load(args.detector_config)
         _validate_local_weights(detector_config)
         native_memory = prepare_jetson_memory(inherit_thp=args.inherit_thp)
@@ -188,7 +192,8 @@ def run_main(argv: Sequence[str] | None = None) -> int:
                 "pipeline_config": _file_record(args.pipeline_config),
                 "native_memory": native_memory,
                 "max_frames": args.max_frames,
-                **({"sampling": _sampling_provenance(args.sample_hz)} if args.sample_hz is not None else {}),
+                **({"sampling": _sampling_provenance(args.sample_hz, nvdec=args.nvdec_hevc_file)}
+                   if args.sample_hz is not None else {}),
                 **({"source_window": {"from_s": args.from_s, "until_s": args.until_s}}
                    if args.from_s is not None or args.until_s is not None else {}),
                 **({"gpio_alarm_config": _file_record(args.gpio_alarm_config)} if alarm is not None else {}),
@@ -233,8 +238,13 @@ def _add_file_window_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _frame_source(args, *, sample_hz: float | None = None):
     if args.input is not None:
-        return OpenCVFrameSource(args.input, source_id=args.source_id, sample_hz=sample_hz,
-                                 from_s=args.from_s, until_s=args.until_s)
+        source = OpenCVFrameSource
+        if getattr(args, "nvdec_hevc_file", False):
+            from .nvdec_file import NvdecHevcFileSource
+
+            source = NvdecHevcFileSource
+        return source(args.input, source_id=args.source_id, sample_hz=sample_hz,
+                      from_s=args.from_s, until_s=args.until_s)
     if sample_hz is not None or args.from_s is not None or args.until_s is not None:
         raise ValueError("Source sampling and windows are only supported with a video file.")
     import os
@@ -246,12 +256,13 @@ def _frame_source(args, *, sample_hz: float | None = None):
     return RTSPFrameSource(url, source_id=args.source_id)
 
 
-def _sampling_provenance(sample_hz: float) -> dict[str, object]:
+def _sampling_provenance(sample_hz: float, *, nvdec: bool = False) -> dict[str, object]:
     return {
         "sample_hz": sample_hz,
         "mode": "first_decoded_frame_at_or_after_next_source_time_tick",
         "anchor_s": 0.0,
-        "timestamp_basis": "OpenCV CAP_PROP_POS_MSEC; strictly increasing, no FPS fallback",
+        "timestamp_basis": ("GStreamer segment stream time from buffer PTS; strictly increasing, no FPS fallback"
+                            if nvdec else "OpenCV CAP_PROP_POS_MSEC; strictly increasing, no FPS fallback"),
         "frame_index_basis": "original zero-based decode index",
         "empty_slots": "skipped",
     }

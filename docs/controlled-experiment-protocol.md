@@ -59,6 +59,8 @@ etr-replay --input "$OUT/mix70/detections.jsonl" --config "$CONFIG" --modes B3,B
 
 원본 파일 4 Hz 실측에서 직렬과 `--prefetch-file` 조건을 따로 기록한다. 두 경우에 `--from-s 60 --until-s 180`, 보드 전력, 디코더 스레드 수, 모델·정책, 스냅샷 방식을 고정한다. 480개 유효 슬롯, 누락·기록 오류 0건, 벽시계 120.5초 이하, 전체 및 마지막 30초의 출력 p95와 마지막 출력 지연 각각 250 ms 이하를 120초 지속 처리 조건으로 둔다. 원본 PTS 및 프레임 번호, 검출·판단·알림 일치 여부도 확인한다.
 
+같은 4K HEVC 원본을 하드웨어 경로로 검증할 때는 같은 프로파일·4 Hz·1배속·구간에서 `--nvdec-hevc-file`을 지정한다. 선택 패킷과 색 변환을 현재 추론에 겹치는 조건은 `--prefetch-file`을 함께 사용한다. PTS는 GStreamer 구간을 소스 타임라인으로 변환한 값이다. OpenCV와 원본 프레임 번호 및 PTS는 1 ns 허용 폭에서 대조한다. 색 변환 경로가 다른 경우 검출·판단·알림도 각각 대조한다. 디코딩 단독 확인 시간은 추론을 포함한 1배속 판정과 분리한다.
+
 ### 2026-12-01 P430 파일 비교
 
 설정은 [전체 화면](../configs/detection/p430-cctv-full-frame.json), [겹침 타일](../configs/detection/p430-cctv-tiles.json), [B3 정책](../configs/replay/p430-cctv.json), [사건 평가](../configs/evaluation/p430-cctv-pilot.json)에 있다. 사람 모델과 D1 칼 모델을 설정의 경로에 둘 수 있는 승인 환경에서 영상 절대경로를 지정한다. 현재 구성의 `device: 0`, CUDA Graph, 칼 FP16은 Orin 시험 설정이다. 실행별로 새 출력 경로를 사용한다.
