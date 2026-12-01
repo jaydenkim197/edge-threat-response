@@ -1,5 +1,10 @@
 # Documentation Governance
 
+## 현재 문서 운영 — 2026-12-01
+
+보유 고정형 CCTV에 대한 사람·칼 검출 A와 손 소지 알림 B가 현재 평가 범위다. 현재 가정·비교·완료 기준은 [Master Project Plan](project-plan.md), 수행한 검증은 [Verification](verification.md)에 둔다. 과거 B0~B4 전수 검증과 11월 일정은 해당 날짜의 기록이다. 새 기준과 충돌하는 이전 결정에는 [변경 근거](open-decisions.md)를 연결한다. 원시 로그, 모델·데이터 식별 및 과거 측정은 당시에 확인한 조건과 함께 보존한다.
+
+
 ## 검수 사이트·데이터 기록 GitHub 동기화 — 2026-11-19
 
 사용자 결정 `DECISION`: 검수 사이트 수정·배포 검증이 끝날 때와 데이터 검수의 진행·완료·판정 수정이 확인될 때 관련 기록을 GitHub `main`에 올린다.

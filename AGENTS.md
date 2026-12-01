@@ -6,7 +6,7 @@
 
 ## Engineering rules
 
-- 2026-11-05 명시적 사용자 결정과 최신 `project-plan.md`가 과거 10월31일 동결/B0~B3 전용 범위보다 우선한다. 현재 마감은 11월30일이며 YOLO26n/s 데이터 보강과 독립 Holding HOI/B4 개발을 포함한다. 후보 자료는 사람 검수 전 원본 주석 예비 학습을 허용하되 `RAW-*` 전용 범위·무결성·중복/분할 보호·미검수 표시를 유지한다. 이 결정은 기존 검수 DB 수정이나 최종 평가 자료의 학습 반입 허가가 아니다.
+- 2026-12-01 최신 명시적 사용자 결정과 [Master Project Plan](docs/project-plan.md)을 이번 제출의 범위로 적용한다. 확보된 고정형 CCTV의 사람·칼 검출 A와 손에 든 칼의 소지 판단·알림 B를 평가하고 실제 실행을 시연 영상으로 남긴다. 정지·이동·팔 뻗기를 포함하며 허리·주머니에 꽂힌 칼은 B 소지 평가 범위 밖이다. 과거 11월 마감과 B0~B4 전수·GPIO 요구는 해당 연구 기록으로 보존한다. 2026-11-05에 허용한 학습용 후보 자료의 원본 주석 예비 학습은 `RAW-*` 전용 범위·무결성·중복/분할 보호·미검수 표시를 유지한다. 검수 DB 수정이나 보호 평가 자료 반입은 기존 승인 범위를 따른다.
 
 - 기준 개발 작업공간은 상위 수업 폴더의 `03_개발_GitHub`이다. 작업 시작 전 `git pull --ff-only`를 실행하고, 완료·검증된 의도적 변경은 commit 후 원격 `main`까지 push한다. 상위 폴더의 회의록·제출물·팀원 자료는 저장소 밖에 둔다.
 - material task 시작 전 `docs/project-plan.md`, `docs/mvp-research-specification.md`, `docs/open-decisions.md`, `docs/architecture.md`, `docs/verification.md`, `docs/development-log.md`와 관련 코드를 확인한다. dataset·model 작업은 `docs/model-data-plan.md`도 확인한다.
@@ -21,11 +21,11 @@
 - 기존 Jetson Nano 4GB와 JetPack 4 계열 코드는 legacy baseline으로 격리한다. 신규 공통 로직을 Python 3.6이나 구형 CUDA 제약에 맞추지 않는다.
 - 데이터셋은 제공 라벨로 knife 이미지·해당 bbox를 자동 추출하고 코드로 무결성·좌표·중복·분할을 검사하는 방식을 기본으로 한다. 대량 브라우저 순회·AI 이미지별 판정을 기본 절차로 삼지 않는다. 별도 장면·라벨 품질 판단이 필요하면 공통 검수 양식으로 사람 검수를 받는다. 종료된 검수 사이트의 보관본은 연구실 서버에서 오프라인으로 조회한다. 기존 RAW 예비 사용 허용은 유지하며 검수 대기를 일괄 학습 차단 조건으로 추가하지 않는다. 이 원칙은 출처 조건·source별 class 의미·보호 평가 그룹 검사를 생략하거나 새 recipe를 자동 승인한다는 뜻이 아니다.
 - legacy dataset의 raw class ID는 신규 canonical ID로 추정하지 않는다. source-specific class map을 명시하고, 동일 source/session group을 train과 test에 나누지 않는다.
-- 논문 평가 방법이 없거나 11월20일 모델·설정 동결/11월30일 개발·평가 마감을 위협하는 기능을 필수 범위에 임의로 추가하지 않는다. 10월31일은 대체된 과거 목표다.
+- 12월 1일 마감과 실제 평가·문서 정리를 고려해 실험의 우선순위를 제한한다. 평가지표와 근거 없이 후보 기능을 이번 필수 범위에 추가하지 않는다.
 - 기존 MIDAS 결과를 신규 시스템의 검증 결과처럼 사용하지 않는다.
-- B0~B3 기준선은 knife only, geometry-only association, K-of-N, 4-state, metadata+snapshot이다. 2026-11-05 승인된 독립 Holding HOI/B4는 11월 병렬 범위이며 stretch로 되돌리지 않는다. Tracking·movement·추가 class 등은 별도 조건부다.
+- B0~B3의 기존 관측·기하·K-of-N·상태 머신·스냅샷과 B4의 별도 Holding 평가 경로를 재사용할 수 있다. 이번 필수 비교는 전체 화면 기준선과 선정 A 개선안, 동일 검출에서의 B 비교다. B4·추적·GPIO는 해당 증거와 범위가 있을 때 별도로 취급한다.
 - Jetson 의존 코드(camera, GPIO, TensorRT, tegrastats)는 PC에서 검증 가능한 순수 로직과 인터페이스로 분리한다.
-- 최종 B0~B4 비교는 동일 Orin 장비·frozen detector·입력·공통 K/N·FSM에서 수행하고 B4 관계 점수만 별도로 연결한다. Nano와 Orin의 장비 비교는 별도 실험으로 취급한다.
+- B 판단 차이만 비교할 때는 동일한 고정 detector·분석 시점·검출 JSONL·공통 정책 및 중복 억제를 사용한다. A까지 바뀐 조건은 전체 시스템 비교로 기록한다. Jetson 검증은 해당 장비의 실행으로만 판단하고, 장비 차이는 별도 실험으로 다룬다.
 - 측정하지 않은 정확도, FPS, 지연시간, 전력, 온도, 안정성 수치를 만들거나 추정값처럼 기록하지 않는다.
 - 실기기 검증과 개발 PC/영상 파일 검증을 구분한다.
 - 비밀값, API 키, 개인식별정보, 원본 민감 영상·음성은 코드·문서·커밋에 넣지 않는다.

@@ -34,6 +34,34 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual({"mean":10.5,"median":10.5,"p95":19,"max":20},_distribution(list(range(1,21))))
         self.assertEqual(3,_distribution([3])["p95"])
 
+    def test_paced_file_keeps_original_slots_and_measures_late_completion(self):
+        now = [10.0]
+        costs = iter((0.6, 0.3, 0.1, 0.05))
+
+        def advance(seconds):
+            now[0] += seconds
+
+        def predictions(image):
+            advance(next(costs))
+            return ()
+
+        detector = MappedDetector("empty", CallableBackend(predictions), {0: "knife"})
+        frames = IterableFrameSource(FramePacket(index, index / 4, "fixture", None) for index in (0, 2, 5))
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch("edge_threat_response.runtime.time.perf_counter", side_effect=lambda: now[0]), \
+                patch("edge_threat_response.runtime.time.sleep", side_effect=advance):
+            output = Path(temporary)
+            result = run_live_pipeline(frames, detector, load_pipeline_config(PIPELINE_CONFIG),
+                                       output_dir=output, pace_hz=4)
+            playback = result["file_playback_1x"]
+            ticks = [json.loads(line) for line in (output / "latency.jsonl").read_text().splitlines()]
+            self.assertEqual([0, 2, 5], [tick["frame_index"] for tick in ticks])
+            self.assertEqual((6, 3, 3), (playback["scheduled_slot_count"], playback["processed_slot_count"], playback["missing_slots"]))
+            self.assertEqual(1, playback["samples_over_one_period"])
+            self.assertAlmostEqual(300, ticks[0]["source_due_to_output_ms"])
+            self.assertAlmostEqual(50, ticks[-1]["source_due_to_output_ms"])
+            self.assertAlmostEqual(600, playback["warmup_ms"])
+
     def test_existing_output_is_preserved_before_reading_frames(self):
         config = load_pipeline_config(PIPELINE_CONFIG)
         detector = MappedDetector("empty",CallableBackend(lambda image:()),{0:"knife"})

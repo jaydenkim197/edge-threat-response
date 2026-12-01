@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "config_id": "p430-cctv-4hz",
+  "run_id": "p430-cctv-20261201",
+  "model_version": "coco-yolo26n-d1-knife-20261124",
+  "mode": "B3",
+  "confidence": {"person": 0.5, "knife": 0.28837335109710693},
+  "spatial": {"policy": "expanded_bbox_only", "expanded_person_ratio": 0.25},
+  "temporal": {"k": 2, "n": 3},
+  "state_machine": {"rearm_clear_frames": 2}
+}

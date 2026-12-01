@@ -1,5 +1,7 @@
 # P430 연결과 촬영 준비
 
+2026-12-01 기준 확보 CCTV의 카메라 높이는 약 4–5 m이고 대각선 아래 방향이다. 실제 설치 거리는 확인된 촬영 기록에 별도로 둔다. 아래 3 m 위치는 11월 계획 때의 가정이다. 현재 평가와 시연은 [Master Project Plan](project-plan.md)과 [Verification](verification.md)을 따른다.
+
 <!-- docs-refresh-20261106:begin -->
 ## 현재 다음 작업 — 2026-11-06
 

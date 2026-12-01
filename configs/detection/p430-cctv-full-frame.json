@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "topology": "composite",
+  "components": [
+    {
+      "component_id": "coco-person",
+      "weights": "models/development-20261026/person-yolo26n.pt",
+      "class_map": {"0": "person"},
+      "predict_arguments": {"device": 0, "imgsz": 640, "conf": 0.5, "classes": [0]},
+      "cuda_graph": true
+    },
+    {
+      "component_id": "d1-knife",
+      "weights": "runs/p430-goal-runtime-20261127/d1-orin.pt",
+      "class_map": {"0": "knife"},
+      "predict_arguments": {
+        "device": 0, "imgsz": 640, "rect": false, "conf": 0.15,
+        "iou": 0.7, "classes": [0], "max_det": 100, "half": true
+      },
+      "cuda_graph": true
+    }
+  ]
+}

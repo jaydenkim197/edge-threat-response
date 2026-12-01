@@ -93,6 +93,8 @@ def build_run_parser() -> argparse.ArgumentParser:
     )
     _add_common_arguments(parser)
     parser.add_argument("--pipeline-config", type=Path, required=True)
+    parser.add_argument("--sample-hz", type=float, help="Analyze source-timed samples from a video file.")
+    parser.add_argument("--pace-1x", action="store_true", help="Pace a sampled file to its source clock and record deadline lag.")
     parser.add_argument(
         "--parallel-jpeg", action="store_true",
         help="Overlap candidate B3 snapshot encoding with inference; save only confirmed events.",
@@ -116,14 +118,7 @@ def detect_main(argv: Sequence[str] | None = None) -> int:
         provenance["native_memory"] = native_memory
         provenance["max_frames"] = args.max_frames
         if args.sample_hz is not None:
-            provenance["sampling"] = {
-                "sample_hz": args.sample_hz,
-                "mode": "first_decoded_frame_at_or_after_next_source_time_tick",
-                "anchor_s": 0.0,
-                "timestamp_basis": "OpenCV CAP_PROP_POS_MSEC; strictly increasing, no FPS fallback",
-                "frame_index_basis": "original zero-based decode index",
-                "empty_slots": "skipped",
-            }
+            provenance["sampling"] = _sampling_provenance(args.sample_hz)
         summary = run_detection_stream(
             frames,
             detector,
@@ -145,6 +140,8 @@ def run_main(argv: Sequence[str] | None = None) -> int:
     args = build_run_parser().parse_args(argv)
     detector = None
     try:
+        if args.pace_1x and (args.input is None or args.sample_hz is None):
+            raise ValueError("--pace-1x requires a file input and --sample-hz.")
         detector_config = DetectorConfig.load(args.detector_config)
         _validate_local_weights(detector_config)
         native_memory = prepare_jetson_memory(inherit_thp=args.inherit_thp)
@@ -156,7 +153,7 @@ def run_main(argv: Sequence[str] | None = None) -> int:
             if pipeline_config.mode.value != "B4":
                 raise ValueError("--relation-checkpoint is only used by B4")
             relation = TorchRelationProvider(args.relation_checkpoint, device=args.relation_device)
-        frames = _frame_source(args)
+        frames = _frame_source(args, sample_hz=args.sample_hz)
         alarm = None
         if args.gpio_alarm_config is not None:
             from .gpio_alarm import JetsonGpioAlarm
@@ -168,6 +165,7 @@ def run_main(argv: Sequence[str] | None = None) -> int:
             pipeline_config,
             output_dir=args.output_dir,
             max_frames=args.max_frames,
+            pace_hz=args.sample_hz if args.pace_1x else None,
             relation=relation,
             relation_threshold=relation.threshold if relation is not None else .5,
             parallel_jpeg=args.parallel_jpeg,
@@ -176,6 +174,8 @@ def run_main(argv: Sequence[str] | None = None) -> int:
                 **_provenance(args.input, args.detector_config, detector_config, rtsp_env=args.rtsp_env),
                 "pipeline_config": _file_record(args.pipeline_config),
                 "native_memory": native_memory,
+                "max_frames": args.max_frames,
+                **({"sampling": _sampling_provenance(args.sample_hz)} if args.sample_hz is not None else {}),
                 **({"gpio_alarm_config": _file_record(args.gpio_alarm_config)} if alarm is not None else {}),
                 **({"relation_checkpoint": _file_record(args.relation_checkpoint), "relation_threshold": relation.threshold} if relation is not None else {}),
             },
@@ -221,6 +221,17 @@ def _frame_source(args, *, sample_hz: float | None = None):
     if not url:
         raise ValueError("RTSP environment variable is not configured")
     return RTSPFrameSource(url, source_id=args.source_id)
+
+
+def _sampling_provenance(sample_hz: float) -> dict[str, object]:
+    return {
+        "sample_hz": sample_hz,
+        "mode": "first_decoded_frame_at_or_after_next_source_time_tick",
+        "anchor_s": 0.0,
+        "timestamp_basis": "OpenCV CAP_PROP_POS_MSEC; strictly increasing, no FPS fallback",
+        "frame_index_basis": "original zero-based decode index",
+        "empty_slots": "skipped",
+    }
 
 
 def _parse_component(payload: object) -> DetectorComponentConfig:

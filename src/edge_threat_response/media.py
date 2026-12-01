@@ -43,6 +43,7 @@ class OpenCVFrameSource:
             raise ValueError("Source-time sampling requires a video file and a positive finite rate.")
         self.source_id = source_id or self.path.stem
         self.sample_hz = sample_hz
+        self.stats = {}
 
     def __iter__(self) -> Iterator[FramePacket]:
         try:
@@ -60,6 +61,7 @@ class OpenCVFrameSource:
         if not capture.isOpened():
             raise RuntimeError(f"OpenCV could not open video: {self.path}")
         try:
+            self.stats = {"decoded_frames": 0, "last_decoded_timestamp_s": None}
             if self.sample_hz is None:
                 fps = float(capture.get(cv2.CAP_PROP_FPS))
                 if fps <= 0:
@@ -73,6 +75,7 @@ class OpenCVFrameSource:
                     break
                 timestamp_ms = float(capture.get(cv2.CAP_PROP_POS_MSEC))
                 timestamp_s = timestamp_ms / 1000.0
+                self.stats.update(decoded_frames=frame_index + 1, last_decoded_timestamp_s=timestamp_s)
                 if self.sample_hz is None:
                     timestamp_s = timestamp_s if timestamp_ms > 0 else frame_index / fps
                     yield FramePacket(frame_index, timestamp_s, self.source_id, image)

@@ -73,6 +73,26 @@ class EventEvaluationTests(unittest.TestCase):
         self.assertEqual(5, result["negative_duration_s"])
         self.assertEqual(0, result["fp"])
 
+    def test_spatial_evidence_and_two_second_deadline(self):
+        recording = Recording("clip", "session", "camera", "pilot", "N5", Interval(0, 10),
+                              (TruthEvent("first", Interval(2.027343749999, 5)), TruthEvent("second", Interval(6, 10))), ())
+        alerts = (Alert("wrong-location", 2.3), Alert("exactly-two-seconds", 4.027343749999001),
+                  Alert("duplicate", 4.5), Alert("late", 8.1))
+        result = score_recording(recording, alerts, self.policy,
+                                 spatial_match=lambda event, alert: alert.event_id != "wrong-location")
+        self.assertEqual((2, 2, 0), (result["tp"], result["fp"], result["fn"]))
+        self.assertEqual((1, 1, 1), (result["wrong_evidence_alerts"], result["duplicate_alerts"], result["late_events"]))
+        self.assertEqual(0.5, result["metrics"]["recall_at_2s"])
+
+    def test_unreviewed_evidence_does_not_become_a_hit_or_false_alert(self):
+        result = score_recording(self.recording, (Alert("unknown", 2.5, 75), Alert("verified", 6.5, 195)),
+                                 self.policy, spatial_match=lambda event, alert: True if alert.event_id == "verified" else None)
+        self.assertEqual((1, 0, 2), (result["tp"], result["fp"], result["total_evaluable_alerts"]))
+        self.assertEqual(75, result["unverified_alerts"][0]["frame_index"])
+        self.assertIsNone(result["metrics"]["event_precision"])
+        self.assertIsNone(result["metrics"]["recall_at_2s"])
+        self.assertEqual((0.5, 1.0), (result["metrics"]["recall_at_2s_lower"], result["metrics"]["recall_at_2s_upper"]))
+
     def test_rejects_nonfinite_duplicates_and_out_of_recording_alerts(self):
         with self.assertRaises(ValueError):
             Alert("a", float("nan"))

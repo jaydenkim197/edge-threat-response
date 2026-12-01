@@ -8,9 +8,9 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import mean, median
-from typing import Any
+from typing import Any, Callable
 
-from .domain import AblationMode, BASE_ABLATION_MODES
+from .domain import AblationMode, BASE_ABLATION_MODES, BBox
 from .replay import load_detection_replay
 
 
@@ -38,6 +38,9 @@ class TruthEvent:
 class Alert:
     event_id: str
     timestamp_s: float
+    frame_index: int | None = None
+    knife: BBox | None = None
+    person: BBox | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.event_id, str) or not self.event_id.strip():
@@ -160,7 +163,8 @@ def load_ground_truth(path: Path) -> tuple[dict[str, Any], tuple[Recording, ...]
     return document, tuple(recordings)
 
 
-def score_recording(recording: Recording, alerts: tuple[Alert, ...], policy: MatchingPolicy) -> dict[str, Any]:
+def score_recording(recording: Recording, alerts: tuple[Alert, ...], policy: MatchingPolicy, *,
+                    spatial_match: Callable[[TruthEvent, Alert], bool | None] | None = None) -> dict[str, Any]:
     """Chronological alerts match the earliest-ending eligible unmatched truth event."""
     if len({alert.event_id for alert in alerts}) != len(alerts):
         raise ValueError("Duplicate prediction event ID")
@@ -169,11 +173,14 @@ def score_recording(recording: Recording, alerts: tuple[Alert, ...], policy: Mat
     windows = {event.event_id: policy.window(event) for event in recording.events}
     remaining = {event.event_id: event for event in recording.events}
     matches, false_alerts, ignored = [], [], []
+    unresolved = []
     for alert in sorted(alerts, key=lambda item: (item.timestamp_s, item.event_id)):
         if any(interval.contains(alert.timestamp_s) for interval in recording.ignore):
             ignored.append(alert.event_id)
             continue
-        eligible = [event for event in recording.events if windows[event.event_id].contains(alert.timestamp_s)]
+        concurrent = [event for event in recording.events if windows[event.event_id].contains(alert.timestamp_s)]
+        assessed = [(event, spatial_match(event, alert) if spatial_match is not None else True) for event in concurrent]
+        eligible = [event for event, is_match in assessed if is_match is True]
         candidates = [event for event in eligible if event.event_id in remaining]
         if candidates:
             event = min(candidates, key=lambda item: (windows[item.event_id].end_s, item.interval.start_s, item.event_id))
@@ -181,9 +188,14 @@ def score_recording(recording: Recording, alerts: tuple[Alert, ...], policy: Mat
             matches.append({"truth_event_id": event.event_id, "prediction_event_id": alert.event_id,
                             "timestamp_s": alert.timestamp_s,
                             "event_start_to_confirmation_s": alert.timestamp_s - event.interval.start_s})
+        elif any(is_match is None for _, is_match in assessed):
+            unresolved.append({"prediction_event_id": alert.event_id, "timestamp_s": alert.timestamp_s,
+                               "frame_index": alert.frame_index,
+                               "possible_truth_event_ids": [event.event_id for event, value in assessed if value is None]})
         else:
+            kind = "duplicate" if eligible else "wrong_evidence" if concurrent else "background"
             false_alerts.append({"prediction_event_id": alert.event_id, "timestamp_s": alert.timestamp_s,
-                                 "kind": "duplicate" if eligible else "background"})
+                                 "kind": kind})
     clipped_windows = [Interval(max(recording.observation.start_s, window.start_s),
                                 min(recording.observation.end_s, window.end_s)) for window in windows.values()]
     duration = recording.observation.end_s - recording.observation.start_s
@@ -194,12 +206,31 @@ def score_recording(recording: Recording, alerts: tuple[Alert, ...], policy: Mat
               "background_false_alerts": sum(item["kind"] == "background" for item in false_alerts),
               "ignored_alerts": len(ignored), "scored_duration_s": scored,
               "negative_duration_s": max(0.0, negative)}
-    return {"recording_id": recording.recording_id, "session_id": recording.session_id,
+    result = {"recording_id": recording.recording_id, "session_id": recording.session_id,
             "leakage_group_id": recording.leakage_group_id or recording.session_id,
             "partition": recording.partition, "scenario_id": recording.scenario_id, **counts,
             "metrics": metrics(counts, [item["event_start_to_confirmation_s"] for item in matches]),
             "matches": matches, "false_alerts": false_alerts, "ignored_prediction_ids": ignored,
             "missed_truth_event_ids": sorted(remaining)}
+    if spatial_match is not None:
+        event_count = len(recording.events)
+        deadline_s = 2.0 + 1e-9  # Keep exact two-second boundaries inclusive after float subtraction.
+        timely = {match["truth_event_id"] for match in matches
+                  if 0 <= match["event_start_to_confirmation_s"] <= deadline_s}
+        starts = {event.event_id: event.interval.start_s for event in recording.events}
+        possible_timely = {event_id for alert in unresolved for event_id in alert["possible_truth_event_ids"]
+                           if 0 <= alert["timestamp_s"] - starts[event_id] <= deadline_s}
+        r2 = _ratio(len(timely), event_count)
+        upper = _ratio(len(timely | possible_timely), event_count)
+        result.update(timely_events=len(timely), late_events=sum(m["event_start_to_confirmation_s"] > deadline_s for m in matches),
+                      wrong_evidence_alerts=sum(item["kind"] == "wrong_evidence" for item in false_alerts),
+                      unverified_alerts=unresolved, assessed_alerts=counts["tp"] + counts["fp"],
+                      total_evaluable_alerts=counts["tp"] + counts["fp"] + len(unresolved), truth_events=event_count)
+        result["metrics"].update(recall_at_2s=r2 if r2 == upper else None, recall_at_2s_lower=r2, recall_at_2s_upper=upper)
+        if unresolved:
+            for name in ("event_precision", "event_recall", "event_f1", "false_alerts_per_scored_hour"):
+                result["metrics"][name] = None
+    return result
 
 
 def metrics(counts: dict[str, Any], latencies: list[float]) -> dict[str, Any]:

@@ -104,6 +104,7 @@ def run_live_pipeline(
     *,
     output_dir: Path,
     max_frames: int | None = None,
+    pace_hz: float | None = None,
     provenance: dict[str, object] | None = None,
     relation: RelationProvider | None = None,
     relation_threshold: float = .5,
@@ -112,12 +113,16 @@ def run_live_pipeline(
 ) -> dict[str, object]:
     if max_frames is not None and max_frames < 1:
         raise ValueError("max_frames must be positive.")
+    if pace_hz is not None and (not math.isfinite(pace_hz) or pace_hz <= 0):
+        raise ValueError("Paced playback requires a positive finite sampling rate.")
     if parallel_jpeg and config.mode is not AblationMode.B3:
         raise ValueError("Parallel JPEG requires the B3 pipeline.")
     _prepare_output(output_dir)
     recorder = JsonlEventRecorder(output_dir / "events.jsonl")
     snapshot = CurrentFrameSnapshot(output_dir / "snapshots")
     inference_samples, processing_samples = [], []
+    playback_samples: list[tuple[float, float]] = []
+    playback_started, warmup_ms = None, None
     detection_count = event_count = action_error_count = 0
     statuses: Counter[str] = Counter()
     detection_path = output_dir / "detections.jsonl"
@@ -136,6 +141,19 @@ def run_live_pipeline(
             relation=relation, relation_threshold=relation_threshold,
         )
         for packet in islice(frames,max_frames):
+            due = None
+            if pace_hz is not None:
+                if playback_started is None:
+                    warmup_started = time.perf_counter()
+                    warmup = detector.infer(packet.image)
+                    if warmup.status is not FrameStatus.VALID:
+                        raise RuntimeError(f"Paced playback detector warm-up failed: {warmup.error}")
+                    warmup_ms = (time.perf_counter() - warmup_started) * 1000
+                    playback_started = time.perf_counter() - packet.timestamp_s
+                due = playback_started + packet.timestamp_s
+                wait_s = due - time.perf_counter()
+                if wait_s > 0:
+                    time.sleep(wait_s)
             started = time.perf_counter()
             inference, decision = process_live_frame(
                 packet, detector, pipeline, snapshot, encoder=encoder, relation=relation,
@@ -144,9 +162,16 @@ def run_live_pipeline(
             processing_ms = (time.perf_counter()-started)*1000
             _write_row(detections,_frame_to_dict(frame))
             _write_row(decisions,decision.to_dict())
+            playback = {}
+            if due is not None:
+                finish_lag_ms = (time.perf_counter() - due) * 1000
+                playback_samples.append((packet.timestamp_s, finish_lag_ms))
+                playback = {"source_due_to_start_ms": (started - due) * 1000,
+                            "source_due_to_output_ms": finish_lag_ms}
             _write_row(latencies,{"frame_index":packet.frame_index,"timestamp_s":packet.timestamp_s,
                                   "inference_ms":inference.inference_ms,"frame_processing_ms":processing_ms,
                                   "component_latencies_ms":dict(inference.component_latencies_ms),
+                                  **playback,
                                   **({"host_decode_to_actions_ms": (time.monotonic()-packet.captured_at_monotonic)*1000} if packet.captured_at_monotonic is not None else {})})
             inference_samples.append(inference.inference_ms)
             processing_samples.append(processing_ms)
@@ -159,6 +184,10 @@ def run_live_pipeline(
         summary["capture"] = dict(frames.stats)
     if provenance is not None:
         summary["provenance"] = provenance
+    if pace_hz is not None:
+        summary["file_playback_1x"] = _paced_playback_summary(
+            playback_samples, pace_hz, warmup_ms, summary.get("capture", {}), time.perf_counter() - playback_started,
+        )
     if parallel_jpeg:
         summary["parallel_jpeg"] = True
     if alarm_context is not None:
@@ -174,6 +203,28 @@ def run_live_pipeline(
     )
     _write_json(output_dir / "summary.json", summary)
     return summary
+
+
+def _paced_playback_summary(samples, sample_hz, warmup_ms, capture, elapsed_s):
+    interval_ms = 1000 / sample_hz
+    slots = {math.floor(math.nextafter(timestamp * sample_hz, math.inf)) for timestamp, _ in samples}
+    end = capture.get("last_decoded_timestamp_s")
+    expected_last_slot = math.floor(math.nextafter((end if end is not None else samples[-1][0]) * sample_hz, math.inf))
+    windows = {}
+    for timestamp, lag in samples:
+        windows.setdefault(math.floor(timestamp / 60), []).append(lag)
+    return {
+        "sample_hz": sample_hz, "source_clock": "OpenCV file timestamps; scheduled at 1x",
+        "timing_scope": "first decoded sample and one model warmup precede timing; includes subsequent decode, detector, decision, actions and detection/decision log flushes; excludes media rendering",
+        "warmup_ms": warmup_ms, "wall_elapsed_s": elapsed_s, "last_sample_s": samples[-1][0],
+        "scheduled_slot_count": expected_last_slot + 1, "processed_slot_count": len(slots),
+        "missing_slots": expected_last_slot + 1 - len(slots), "application_queue_max_depth": 0,
+        "samples_over_one_period": sum(lag > interval_ms for _, lag in samples),
+        "output_lag_ms": _distribution([lag for _, lag in samples]),
+        "minute_windows": [{"start_s": minute * 60, "sample_count": len(lags),
+                            "samples_over_one_period": sum(lag > interval_ms for lag in lags),
+                            "output_lag_ms": _distribution(lags)} for minute, lags in windows.items()],
+    }
 
 
 def _frame_to_dict(frame: FrameDetections) -> dict[str, object]:
