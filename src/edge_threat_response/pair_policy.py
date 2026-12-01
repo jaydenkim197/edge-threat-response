@@ -10,6 +10,10 @@ from .state_machine import AlertStateMachine, StateTransition
 from .temporal import KOfNBuffer
 
 
+# A history-only horizon. Neither missed votes nor object track longevity extends it.
+_UNKNOWN_EVENT_HISTORY_MAX_AGE_S = 3.0
+
+
 @dataclass
 class _ObjectTrack:
     box: BBox
@@ -58,6 +62,9 @@ class _ObservedEvent:
     previous: _HandObservation | None = None
     post_alert_support: int = 0
     bridge_from_s: float | None = None
+    unknown_reason: str | None = None
+    return_observation: _HandObservation | None = None
+    resume_same_pair: bool = False
 
 
 @dataclass(frozen=True)
@@ -114,7 +121,11 @@ class TrackedPairPolicy:
         if self.config.guard_wrist_rearm:
             self._refresh_wrist_guards(candidates, people_now, knives_now)
             candidates = tuple(self._apply_wrist_guard(item, people_now, knives_now) for item in candidates)
-        if self.config.reassociate_observed_events:
+        history_details = []
+        reconnections = set()
+        if self.config.retain_unknown_event_history:
+            reconnections = self._advance_unknown_event_history(candidates, people_now, timestamp_s, history_details)
+        elif self.config.reassociate_observed_events:
             self._advance_observed_events(candidates, people_now, timestamp_s)
         positives = {(item.owner_id, item.knife_id): item for item in candidates if item.association.associated}
 
@@ -155,7 +166,7 @@ class TrackedPairPolicy:
             pair.pending = transition.after is AlertState.CONFIRMED and (pair.pending or transition.entered_confirmed or wrist_upgrade)
             reassociated_from = None
             if pair.pending and current is not None:
-                reassociated_from = self._reassociate_confirmation(current)
+                reassociated_from = self._reassociate_confirmation(current, reconnections)
                 if reassociated_from is None:
                     pending.append((key, current))
                 else:
@@ -174,7 +185,20 @@ class TrackedPairPolicy:
             if self.config.guard_wrist_rearm and current.cue == "wrist_near":
                 self._wrist_guards[key[0]] = _WristGuard(key[1], current.association.knife.bbox)
             if self.config.reassociate_observed_events:
+                if self.config.retain_unknown_event_history and self._hand_observation(current, people_now, timestamp_s):
+                    for owner, history in tuple(self._observed_events.items()):
+                        if owner != key[0] and history.last.knife_id == key[1]:
+                            history_details.append(self._event_history_detail(owner, history, "CLOSED",
+                                                                             "observed_owner_change"))
+                            del self._observed_events[owner]
                 self._start_observed_event(current, candidates, people_now, timestamp_s)
+                if self.config.retain_unknown_event_history:
+                    history = self._observed_events.get(key[0])
+                    if history is not None:
+                        history_details.append(self._event_history_detail(key[0], history, "OBSERVED", "alert_recorded"))
+                    else:
+                        history_details.append({"person_track_id": key[0], "knife_track_id": key[1],
+                                                "event_history_state": "UNKNOWN", "event_history_reason": "alert_unanchored"})
 
         before = self.state
         states = {pair.machine.state for pair in self._pairs.values()}
@@ -188,6 +212,7 @@ class TrackedPairPolicy:
                                      before is AlertState.CONFIRMED and not confirmed, 0)
         details.extend({"person_track_id": item.owner_id, "knife_track_id": item.knife_id, "cue": item.cue}
                        for item in candidates if not item.association.associated)
+        details.extend(history_details)
         temporal = max(vote_results, key=lambda vote: (vote.true_count, vote.value),
                        default=TemporalResult(False, 0, 0, self.config.temporal_k, self.config.temporal_n, False))
         return PairDecision(tuple(item.association for item in candidates), temporal, transition,
@@ -208,8 +233,144 @@ class TrackedPairPolicy:
             observation, candidates, item, person, person.wrists[observation.wrist_id],
         ):
             self._observed_events[owner] = _ObservedEvent(observation, item.knife_id)
-        elif self.config.bridge_confirmed_event_gaps and self._ambiguous_same_holder_hand(item, candidates, people):
+        elif (
+            (self.config.bridge_confirmed_event_gaps or self.config.retain_unknown_event_history)
+            and self._ambiguous_same_holder_hand(item, candidates, people)
+        ):
             self._events_awaiting_hand[owner] = item.knife_id, timestamp_s
+
+    def _advance_unknown_event_history(
+        self, candidates: tuple[_Candidate, ...], people: dict[int, Detection], timestamp_s: float,
+        details: list[dict[str, object]],
+    ) -> set[tuple[int, int]]:
+        by_knife = {item.knife_id: item for item in candidates}
+        reconnect = set()
+        for owner, history in tuple(self._observed_events.items()):
+            last = history.last
+            if timestamp_s - last.time_s > _UNKNOWN_EVENT_HISTORY_MAX_AGE_S + 1e-9:
+                details.append(self._event_history_detail(owner, history, "EXPIRED", "unknown_timeout"))
+                del self._observed_events[owner]
+                continue
+            same_knife = by_knife.get(last.knife_id)
+            person = people.get(owner)
+            closure = self._observed_event_closure(same_knife, person, owner, people, timestamp_s)
+            if closure is not None:
+                details.append(self._event_history_detail(owner, history, "CLOSED", closure))
+                del self._observed_events[owner]
+                continue
+
+            matches = [item for item in candidates if item.owner_id == owner and item.association.associated]
+            other_id = self._observed_distinct_knife(same_knife, last, matches, people, timestamp_s)
+            if other_id is not None:
+                details.append(self._event_history_detail(owner, history, "CLOSED", "observed_distinct_knife", other_id))
+                del self._observed_events[owner]
+                continue
+            reason = None
+            observation = None
+            if person is None:
+                reason = "holder_unobserved"
+            elif last.wrist_id >= len(person.wrists) or person.wrists[last.wrist_id][2] < self.config.wrist_min_confidence:
+                reason = "wrist_unobserved"
+            elif not matches:
+                reason = "knife_unobserved" if same_knife is None else "relation_uncertain"
+            elif len(matches) != 1 or (same_knife is not None and matches[0] is not same_knife):
+                reason = "knife_ambiguous"
+            else:
+                item = matches[0]
+                wrist = person.wrists[last.wrist_id]
+                observation = self._hand_observation(item, people, timestamp_s)
+                if observation is None or self._has_ambiguous_knife(last, candidates, item, person, wrist):
+                    reason = "relation_uncertain"
+                elif (not self._compatible_wrist_motion(history, observation.wrist_position, timestamp_s)
+                      or not self._compatible_knife_observation(last, observation)):
+                    reason = "continuity_uncertain"
+
+            if reason is not None:
+                history.return_observation = None
+                history.resume_same_pair = False
+                if history.unknown_reason != reason:
+                    history.unknown_reason = reason
+                    details.append(self._event_history_detail(owner, history, "UNKNOWN", reason))
+                continue
+            assert observation is not None
+            needs_return = (history.unknown_reason is not None or observation.knife_id != last.knife_id
+                            or timestamp_s - last.time_s > self.config.pair_vote_max_gap_s + 1e-9)
+            if needs_return:
+                history.resume_same_pair = False
+                first = history.return_observation
+                if (first is None or first.knife_id != observation.knife_id
+                        or not 0 < timestamp_s - first.time_s <= self.config.pair_vote_max_gap_s + 1e-9
+                        or not self._compatible_knife_observation(first, observation)):
+                    history.return_observation = observation
+                    if history.unknown_reason != "awaiting_return_support":
+                        history.unknown_reason = "awaiting_return_support"
+                        details.append(self._event_history_detail(owner, history, "UNKNOWN", "awaiting_return_support",
+                                                                 observation.knife_id))
+                    continue
+                history.unknown_reason = None
+                history.return_observation = None
+                reconnect.add((owner, observation.knife_id))
+                history.resume_same_pair = observation.knife_id == history.confirmation_knife_id
+                details.append(self._event_history_detail(owner, history, "OBSERVED", "continuity_reestablished",
+                                                         observation.knife_id))
+                history.previous = first
+            else:
+                history.previous = last
+                pair_key = owner, observation.knife_id
+                pair = self._pairs.get(pair_key)
+                if pair is not None and pair.machine.state is AlertState.CONFIRMED and not pair.pending:
+                    history.resume_same_pair = False
+                if history.resume_same_pair or observation.knife_id != history.confirmation_knife_id:
+                    reconnect.add(pair_key)
+            history.last = observation
+        self._anchor_observed_hand(by_knife, candidates, people, timestamp_s, details)
+        return reconnect
+
+    def _observed_distinct_knife(
+        self, same_knife: _Candidate | None, last: _HandObservation, matches: list[_Candidate],
+        people: dict[int, Detection], timestamp_s: float,
+    ) -> int | None:
+        if len(matches) < 2 or same_knife not in matches:
+            return None
+        assert same_knife is not None
+        observed = self._hand_observation(same_knife, people, timestamp_s)
+        if observed is None or observed.wrist_id != last.wrist_id:
+            return None
+        box = same_knife.association.knife.bbox
+        for candidate in matches:
+            if candidate is same_knife:
+                continue
+            other = self._hand_observation(candidate, people, timestamp_s)
+            other_box = candidate.association.knife.bbox
+            if (other is not None and other.wrist_id != observed.wrist_id
+                    and math.dist(box.center, other_box.center) > 0.8 * max(box.diagonal, other_box.diagonal)):
+                return candidate.knife_id
+        return None
+
+    def _observed_event_closure(
+        self, same_knife: _Candidate | None, person: Detection | None, owner: int,
+        people: dict[int, Detection], timestamp_s: float,
+    ) -> str | None:
+        if same_knife is None or person is None:
+            return None
+        box = same_knife.association.knife.bbox
+        distances = self._wrist_distances(person, box)
+        both_clear = len(distances) == 2 and min(distances.values()) > self.config.wrist_max_distance_ratio
+        if both_clear and same_knife.cue in {"known_resting_location", "observed_resting"}:
+            return "observed_release"
+        if both_clear and same_knife.owner_id != owner and self._hand_observation(same_knife, people, timestamp_s):
+            return "observed_owner_change"
+        return None
+
+    @staticmethod
+    def _event_history_detail(
+        owner: int, history: _ObservedEvent, state: str, reason: str, current_id: int | None = None,
+    ) -> dict[str, object]:
+        return {"person_track_id": owner, "knife_track_id": history.last.knife_id,
+                "event_history_state": state, "event_history_reason": reason,
+                "event_history_alert_knife_track_id": history.confirmation_knife_id,
+                "event_history_last_observed_s": history.last.time_s,
+                "event_history_return_knife_track_id": current_id}
 
     def _advance_observed_events(self, candidates: tuple[_Candidate, ...], people: dict[int, Detection],
                                  timestamp_s: float) -> None:
@@ -272,7 +433,8 @@ class TrackedPairPolicy:
             self._anchor_observed_hand(by_knife, candidates, people, timestamp_s)
 
     def _anchor_observed_hand(self, by_knife: dict[int, _Candidate], candidates: tuple[_Candidate, ...],
-                              people: dict[int, Detection], timestamp_s: float) -> None:
+                              people: dict[int, Detection], timestamp_s: float,
+                              details: list[dict[str, object]] | None = None) -> None:
         for owner, (knife_id, notified_s) in tuple(self._events_awaiting_hand.items()):
             item = by_knife.get(knife_id)
             pair = self._pairs.get((owner, knife_id))
@@ -288,6 +450,9 @@ class TrackedPairPolicy:
             ):
                 self._observed_events[owner] = _ObservedEvent(observed, knife_id, post_alert_support=1)
                 del self._events_awaiting_hand[owner]
+                if details is not None:
+                    details.append(self._event_history_detail(owner, self._observed_events[owner],
+                                                             "OBSERVED", "alert_anchored"))
             elif not self._ambiguous_same_holder_hand(item, candidates, people):
                 del self._events_awaiting_hand[owner]
 
@@ -354,14 +519,18 @@ class TrackedPairPolicy:
                 and math.dist(previous.knife_offset, current.knife_offset) <= tolerance
                 and all(2 / 3 <= now / prior <= 3 / 2 for prior, now in zip(previous.knife_size, current.knife_size)))
 
-    def _reassociate_confirmation(self, current: _Candidate) -> int | None:
+    def _reassociate_confirmation(self, current: _Candidate, reconnections: set[tuple[int, int]]) -> int | None:
         if current.owner_id is None:
             return None
         history = self._observed_events.get(current.owner_id)
         if history is None or current.knife_id != history.last.knife_id:
             return None
         previous_id = history.confirmation_knife_id
-        if previous_id == current.knife_id:
+        if self.config.retain_unknown_event_history:
+            if (current.owner_id, current.knife_id) not in reconnections:
+                return None
+            history.resume_same_pair = False
+        elif previous_id == current.knife_id:
             return None
         history.confirmation_knife_id = current.knife_id
         history.post_alert_support = 0

@@ -32,6 +32,7 @@ class PipelineConfig:
     reassociate_observed_events: bool = False
     require_observed_pickup: bool = False
     bridge_confirmed_event_gaps: bool = False
+    retain_unknown_event_history: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -105,13 +106,15 @@ class PipelineConfig:
         if self.wrist_min_confidence > 1 or self.wrist_max_distance_ratio > 1:
             raise ValueError("Wrist confidence and distance ratio must be in (0, 1].")
         for name in ("guard_wrist_rearm", "reassociate_observed_events", "require_observed_pickup",
-                     "bridge_confirmed_event_gaps"):
+                     "bridge_confirmed_event_gaps", "retain_unknown_event_history"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be boolean.")
         if self.guard_wrist_rearm and self.reassociate_observed_events:
             raise ValueError("Choose one event rearm policy.")
         if self.bridge_confirmed_event_gaps and not self.reassociate_observed_events:
             raise ValueError("Confirmed-event gap bridging requires observed-event reassociation.")
+        if self.retain_unknown_event_history and (not self.reassociate_observed_events or self.bridge_confirmed_event_gaps):
+            raise ValueError("Unknown event retention requires observed-event reassociation and replaces legacy gap bridging.")
 
     def for_mode(self, mode: AblationMode) -> "PipelineConfig":
         return replace(self, mode=mode)
@@ -161,6 +164,7 @@ class PipelineConfig:
                 reassociate_observed_events=tracking.get("reassociate_observed_events", False),
                 require_observed_pickup=tracking.get("require_observed_pickup", False),
                 bridge_confirmed_event_gaps=tracking.get("bridge_confirmed_event_gaps", False),
+                retain_unknown_event_history=tracking.get("retain_unknown_event_history", False),
             )
         except KeyError as exc:
             raise ValueError(f"Missing pipeline config field: {exc.args[0]}") from exc
