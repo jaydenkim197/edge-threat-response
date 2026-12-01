@@ -29,6 +29,9 @@ class PipelineConfig:
     wrist_min_confidence: float = 0.27
     wrist_max_distance_ratio: float = 0.06
     guard_wrist_rearm: bool = False
+    reassociate_observed_events: bool = False
+    require_observed_pickup: bool = False
+    bridge_confirmed_event_gaps: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -101,8 +104,14 @@ class PipelineConfig:
             raise ValueError("Pair vote gap must fit the pair tracking lifetime.")
         if self.wrist_min_confidence > 1 or self.wrist_max_distance_ratio > 1:
             raise ValueError("Wrist confidence and distance ratio must be in (0, 1].")
-        if not isinstance(self.guard_wrist_rearm, bool):
-            raise ValueError("guard_wrist_rearm must be boolean.")
+        for name in ("guard_wrist_rearm", "reassociate_observed_events", "require_observed_pickup",
+                     "bridge_confirmed_event_gaps"):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"{name} must be boolean.")
+        if self.guard_wrist_rearm and self.reassociate_observed_events:
+            raise ValueError("Choose one event rearm policy.")
+        if self.bridge_confirmed_event_gaps and not self.reassociate_observed_events:
+            raise ValueError("Confirmed-event gap bridging requires observed-event reassociation.")
 
     def for_mode(self, mode: AblationMode) -> "PipelineConfig":
         return replace(self, mode=mode)
@@ -149,6 +158,9 @@ class PipelineConfig:
                 wrist_min_confidence=tracking.get("wrist_min_confidence", 0.27),
                 wrist_max_distance_ratio=tracking.get("wrist_max_distance_ratio", 0.06),
                 guard_wrist_rearm=tracking.get("guard_wrist_rearm", False),
+                reassociate_observed_events=tracking.get("reassociate_observed_events", False),
+                require_observed_pickup=tracking.get("require_observed_pickup", False),
+                bridge_confirmed_event_gaps=tracking.get("bridge_confirmed_event_gaps", False),
             )
         except KeyError as exc:
             raise ValueError(f"Missing pipeline config field: {exc.args[0]}") from exc

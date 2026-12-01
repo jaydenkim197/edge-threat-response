@@ -1,0 +1,31 @@
+{
+  "schema_version": 2,
+  "config_id": "p430-cctv-b5-d1-4hz-v1-observed-pickup",
+  "run_id": "p430-cctv-d1-b5-20261201-v1-observed-pickup",
+  "model_version": "coco-yolo26n-pose-d1-full-plus-tiles",
+  "mode": "B5",
+  "confidence": {
+    "person": 0.5,
+    "knife": 0.25
+  },
+  "spatial": {
+    "policy": "expanded_bbox_only",
+    "expanded_person_ratio": 0.25
+  },
+  "temporal": {
+    "k": 2,
+    "n": 3
+  },
+  "state_machine": {
+    "rearm_clear_frames": 2
+  },
+  "pair_tracking": {
+    "max_age_s": 2.0,
+    "vote_max_gap_s": 0.75,
+    "wrist_min_confidence": 0.27,
+    "wrist_max_distance_ratio": 0.06,
+    "guard_wrist_rearm": false,
+    "reassociate_observed_events": false,
+    "require_observed_pickup": true
+  }
+}

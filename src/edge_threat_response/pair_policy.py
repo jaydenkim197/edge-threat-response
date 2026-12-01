@@ -42,6 +42,25 @@ class _WristGuard:
 
 
 @dataclass(frozen=True)
+class _HandObservation:
+    time_s: float
+    knife_id: int
+    wrist_id: int
+    wrist_position: tuple[float, float]
+    knife_offset: tuple[float, float]
+    knife_size: tuple[float, float]
+
+
+@dataclass
+class _ObservedEvent:
+    last: _HandObservation
+    confirmation_knife_id: int
+    previous: _HandObservation | None = None
+    post_alert_support: int = 0
+    bridge_from_s: float | None = None
+
+
+@dataclass(frozen=True)
 class _Candidate:
     owner_id: int | None
     knife_id: int
@@ -74,17 +93,29 @@ class TrackedPairPolicy:
         self._knives: dict[int, _ObjectTrack] = {}
         self._pairs: dict[tuple[int, int], _PairTrack] = {}
         self._wrist_guards: dict[int, _WristGuard] = {}
+        self._observed_events: dict[int, _ObservedEvent] = {}
+        self._events_awaiting_hand: dict[int, tuple[int, float]] = {}
+        self._observed_pickup = None
+        if config.require_observed_pickup:
+            from .observed_pickup import ObservedPickupPolicy
+
+            self._observed_pickup = ObservedPickupPolicy(max_gap_s=config.pair_vote_max_gap_s,
+                                                        wrist_reach=config.wrist_max_distance_ratio)
 
     def process(self, people: tuple[Detection, ...], knives: tuple[Detection, ...], timestamp_s: float) -> PairDecision:
         people_ids = self._track(people, [person.bbox.height for person in people], self._people, timestamp_s, person=True)
         knife_scales = [_nearest_person_height(knife, people) for knife in knives]
         knife_ids = self._track(knives, knife_scales, self._knives, timestamp_s, person=False)
+        if self._observed_pickup is not None:
+            self._observed_pickup.prune(self._knives.keys())
         people_now = dict(zip(people_ids, people))
         knives_now = dict(zip(knife_ids, knives))
-        candidates = tuple(self._candidate(knife, identity, people_now) for identity, knife in knives_now.items())
+        candidates = tuple(self._candidate(knife, identity, people_now, timestamp_s) for identity, knife in knives_now.items())
         if self.config.guard_wrist_rearm:
             self._refresh_wrist_guards(candidates, people_now, knives_now)
             candidates = tuple(self._apply_wrist_guard(item, people_now, knives_now) for item in candidates)
+        if self.config.reassociate_observed_events:
+            self._advance_observed_events(candidates, people_now, timestamp_s)
         positives = {(item.owner_id, item.knife_id): item for item in candidates if item.association.associated}
 
         self._pairs = {key: pair for key, pair in self._pairs.items() if key[0] in self._people and key[1] in self._knives}
@@ -122,11 +153,19 @@ class TrackedPairPolicy:
             candidate = current is not None or confirmed or (not observed and pair.machine.state is AlertState.COOLDOWN)
             transition = pair.machine.update(candidate=candidate, confirmed=confirmed)
             pair.pending = transition.after is AlertState.CONFIRMED and (pair.pending or transition.entered_confirmed or wrist_upgrade)
+            reassociated_from = None
             if pair.pending and current is not None:
-                pending.append((key, current))
+                reassociated_from = self._reassociate_confirmation(current)
+                if reassociated_from is None:
+                    pending.append((key, current))
+                else:
+                    pair.pending = False
             vote_results.append(votes)
-            details.append({"person_track_id": key[0], "knife_track_id": key[1], "state": transition.after.value,
-                            "positive_votes": votes.true_count, "observed": observed, "cue": current.cue if current else None})
+            detail = {"person_track_id": key[0], "knife_track_id": key[1], "state": transition.after.value,
+                      "positive_votes": votes.true_count, "observed": observed, "cue": current.cue if current else None}
+            if reassociated_from is not None:
+                detail["event_reassociated_from_knife_track_id"] = reassociated_from
+            details.append(detail)
 
         event = min(pending, key=lambda item: item[1].priority(), default=None)
         if event is not None:
@@ -134,6 +173,8 @@ class TrackedPairPolicy:
             self._pairs[key].pending = False
             if self.config.guard_wrist_rearm and current.cue == "wrist_near":
                 self._wrist_guards[key[0]] = _WristGuard(key[1], current.association.knife.bbox)
+            if self.config.reassociate_observed_events:
+                self._start_observed_event(current, candidates, people_now, timestamp_s)
 
         before = self.state
         states = {pair.machine.state for pair in self._pairs.values()}
@@ -151,6 +192,181 @@ class TrackedPairPolicy:
                        default=TemporalResult(False, 0, 0, self.config.temporal_k, self.config.temporal_n, False))
         return PairDecision(tuple(item.association for item in candidates), temporal, transition,
                             event[1].association if event else None, tuple(details))
+
+    def _start_observed_event(self, item: _Candidate, candidates: tuple[_Candidate, ...],
+                              people: dict[int, Detection], timestamp_s: float) -> None:
+        owner = item.owner_id
+        if owner is None:
+            return
+        self._observed_events.pop(owner, None)
+        self._events_awaiting_hand.pop(owner, None)
+        if sum(candidate.owner_id == owner and candidate.association.associated for candidate in candidates) != 1:
+            return
+        observation = self._hand_observation(item, people, timestamp_s)
+        person = people[owner]
+        if observation is not None and not self._has_ambiguous_knife(
+            observation, candidates, item, person, person.wrists[observation.wrist_id],
+        ):
+            self._observed_events[owner] = _ObservedEvent(observation, item.knife_id)
+        elif self.config.bridge_confirmed_event_gaps and self._ambiguous_same_holder_hand(item, candidates, people):
+            self._events_awaiting_hand[owner] = item.knife_id, timestamp_s
+
+    def _advance_observed_events(self, candidates: tuple[_Candidate, ...], people: dict[int, Detection],
+                                 timestamp_s: float) -> None:
+        by_knife = {candidate.knife_id: candidate for candidate in candidates}
+        for owner, history in tuple(self._observed_events.items()):
+            last = history.last
+            person = people.get(owner)
+            gap_limit = (self.config.pair_track_max_age_s if history.post_alert_support >= 2
+                         and history.bridge_from_s is None else self.config.pair_vote_max_gap_s)
+            bridge_expired = (history.bridge_from_s is not None
+                              and timestamp_s - history.bridge_from_s > self.config.pair_track_max_age_s)
+            if person is None or timestamp_s - last.time_s > gap_limit or bridge_expired:
+                del self._observed_events[owner]
+                continue
+            if last.knife_id != history.confirmation_knife_id and history.confirmation_knife_id in by_knife:
+                # The original and replacement tracks reappeared simultaneously before the new confirmation.
+                del self._observed_events[owner]
+                continue
+
+            previous_knife = by_knife.get(last.knife_id)
+            if previous_knife is not None and (previous_knife.owner_id != owner or previous_knife.cue in {
+                "wrist_far", "outside_reach", "known_resting_location", "observed_resting",
+            }):
+                del self._observed_events[owner]
+                continue
+
+            wrist = person.wrists[last.wrist_id] if last.wrist_id < len(person.wrists) else None
+            if wrist is None or wrist[2] < self.config.wrist_min_confidence:
+                del self._observed_events[owner]
+                continue
+            wrist_position = _relative_point(wrist[:2], person.bbox.center, person.bbox.diagonal)
+            if not self._compatible_wrist_motion(history, wrist_position, timestamp_s):
+                del self._observed_events[owner]
+                continue
+
+            current = [item for item in candidates if item.owner_id == owner and item.association.associated]
+            selection = current[0] if len(current) == 1 else None
+            if len(current) > 1 or self._has_ambiguous_knife(last, candidates, selection, person, wrist):
+                del self._observed_events[owner]
+                continue
+            if selection is None:
+                # Preserve the last real observation briefly while an observed hand is still compatible.
+                continue
+            observation = self._hand_observation(selection, people, timestamp_s)
+            if observation is None or not self._compatible_knife_observation(last, observation):
+                del self._observed_events[owner]
+                continue
+            if observation.knife_id != last.knife_id and history.post_alert_support >= 2:
+                if history.bridge_from_s is not None:
+                    # A second replacement before confirmation leaves no unique continuation.
+                    del self._observed_events[owner]
+                    continue
+                history.bridge_from_s = last.time_s
+            if self.config.bridge_confirmed_event_gaps and observation.knife_id == history.confirmation_knife_id:
+                pair = self._pairs.get((owner, observation.knife_id))
+                if pair is not None and pair.machine.state is AlertState.CONFIRMED:
+                    history.post_alert_support = min(2, history.post_alert_support + 1)
+            history.previous, history.last = last, observation
+        if self.config.bridge_confirmed_event_gaps:
+            self._anchor_observed_hand(by_knife, candidates, people, timestamp_s)
+
+    def _anchor_observed_hand(self, by_knife: dict[int, _Candidate], candidates: tuple[_Candidate, ...],
+                              people: dict[int, Detection], timestamp_s: float) -> None:
+        for owner, (knife_id, notified_s) in tuple(self._events_awaiting_hand.items()):
+            item = by_knife.get(knife_id)
+            pair = self._pairs.get((owner, knife_id))
+            if (item is None or item.owner_id != owner or pair is None or pair.machine.state is not AlertState.CONFIRMED
+                    or timestamp_s - notified_s > self.config.pair_vote_max_gap_s
+                    or sum(other.owner_id == owner and other.association.associated for other in candidates) != 1):
+                del self._events_awaiting_hand[owner]
+                continue
+            observed = self._hand_observation(item, people, timestamp_s)
+            person = people[owner]
+            if observed is not None and not self._has_ambiguous_knife(
+                observed, candidates, item, person, person.wrists[observed.wrist_id],
+            ):
+                self._observed_events[owner] = _ObservedEvent(observed, knife_id, post_alert_support=1)
+                del self._events_awaiting_hand[owner]
+            elif not self._ambiguous_same_holder_hand(item, candidates, people):
+                del self._events_awaiting_hand[owner]
+
+    def _ambiguous_same_holder_hand(self, item: _Candidate, candidates: tuple[_Candidate, ...],
+                                    people: dict[int, Detection]) -> bool:
+        person = item.association.person
+        if item.cue != "wrist_near" or person is None:
+            return False
+        box = item.association.knife.bbox
+        threshold = self.config.wrist_max_distance_ratio
+        if len(self._near_wrists(person, box)) != 2 or any(
+            self._near_wrists(other, box) for identity, other in people.items() if identity != item.owner_id
+        ):
+            return False
+        radius = min(threshold * person.bbox.diagonal, box.diagonal / 2)
+        return not any(math.dist(other.association.knife.bbox.center, box.center) <= radius
+                       for other in candidates if other is not item)
+
+    def _hand_observation(self, item: _Candidate, people: dict[int, Detection],
+                          timestamp_s: float) -> _HandObservation | None:
+        person = item.association.person
+        if item.cue != "wrist_near" or person is None:
+            return None
+        box = item.association.knife.bbox
+        near = self._near_wrists(person, box)
+        if len(near) != 1 or any(
+            self._near_wrists(other, box) for identity, other in people.items() if identity != item.owner_id
+        ):
+            return None
+        wrist = person.wrists[near[0]][:2]
+        scale = person.bbox.diagonal
+        return _HandObservation(timestamp_s, item.knife_id, near[0], _relative_point(wrist, person.bbox.center, scale),
+                                _relative_point(box.center, wrist, scale), (box.width / scale, box.height / scale))
+
+    def _near_wrists(self, person: Detection, box: BBox) -> list[int]:
+        return [key for key, distance in self._wrist_distances(person, box).items()
+                if distance <= self.config.wrist_max_distance_ratio]
+
+    def _compatible_wrist_motion(self, history: _ObservedEvent, position: tuple[float, float],
+                                 timestamp_s: float) -> bool:
+        last, previous = history.last, history.previous
+        tolerance = 2 * self.config.wrist_max_distance_ratio
+        if math.dist(last.wrist_position, position) > tolerance:
+            return False
+        if previous is None or previous.time_s >= last.time_s:
+            return True
+        elapsed = min(1.0, (timestamp_s - last.time_s) / (last.time_s - previous.time_s))
+        expected = tuple(current + (current - prior) * elapsed
+                         for current, prior in zip(last.wrist_position, previous.wrist_position))
+        return math.dist(expected, position) <= tolerance
+
+    def _has_ambiguous_knife(self, last: _HandObservation, candidates: tuple[_Candidate, ...],
+                             current: _Candidate | None, person: Detection, wrist: tuple[float, float, float]) -> bool:
+        scale = person.bbox.diagonal
+        expected = tuple(point + offset * scale for point, offset in zip(wrist[:2], last.knife_offset))
+        radius = min(self.config.wrist_max_distance_ratio, math.hypot(*last.knife_size) / 2) * scale
+        return any(math.dist(item.association.knife.bbox.center, expected) <= radius
+                   for item in candidates if item is not current and (current is not None or item.knife_id != last.knife_id))
+
+    def _compatible_knife_observation(self, previous: _HandObservation, current: _HandObservation) -> bool:
+        tolerance = min(self.config.wrist_max_distance_ratio, math.hypot(*previous.knife_size) / 2,
+                        math.hypot(*current.knife_size) / 2)
+        return (previous.wrist_id == current.wrist_id
+                and math.dist(previous.knife_offset, current.knife_offset) <= tolerance
+                and all(2 / 3 <= now / prior <= 3 / 2 for prior, now in zip(previous.knife_size, current.knife_size)))
+
+    def _reassociate_confirmation(self, current: _Candidate) -> int | None:
+        if current.owner_id is None:
+            return None
+        history = self._observed_events.get(current.owner_id)
+        if history is None or current.knife_id != history.last.knife_id:
+            return None
+        previous_id = history.confirmation_knife_id
+        if previous_id == current.knife_id:
+            return None
+        history.confirmation_knife_id = current.knife_id
+        history.post_alert_support = 0
+        history.bridge_from_s = None
+        return previous_id
 
     def _track(self, detections, scales, tracks: dict[int, _ObjectTrack], timestamp_s: float, *, person: bool) -> list[int]:
         for identity in tuple(tracks):
@@ -186,7 +402,7 @@ class TrackedPairPolicy:
             identities.append(identity)
         return identities
 
-    def _candidate(self, knife: Detection, identity: int, people: dict[int, Detection]) -> _Candidate:
+    def _candidate(self, knife: Detection, identity: int, people: dict[int, Detection], timestamp_s: float) -> _Candidate:
         track = self._knives[identity]
         point = knife.bbox.center
         candidates = []
@@ -230,6 +446,12 @@ class TrackedPairPolicy:
                 knife, association.person, association.center_distance, association.normalized_distance,
                 association.center_in_expanded_person, False,
             ), "known_resting_location")
+        if self._observed_pickup is not None:
+            holder = selected.association.person
+            cue = self._observed_pickup.assess(identity, knife.bbox, timestamp_s, selected.cue, holder,
+                                              self._wrist_distances(holder, knife.bbox) if holder is not None else {})
+            if cue is not None:
+                selected = replace(selected, association=replace(selected.association, associated=False), cue=cue)
         if selected.association.associated:
             track.owner_id = selected.owner_id
         return selected
@@ -297,6 +519,10 @@ def _within_reach(point: tuple[float, float], person: BBox, expansion: float) ->
 def _distance_to_box(point: tuple[float, float], box: BBox) -> float:
     x, y = point
     return math.hypot(max(box.x_min - x, 0, x - box.x_max), max(box.y_min - y, 0, y - box.y_max))
+
+
+def _relative_point(point: tuple[float, float], origin: tuple[float, float], scale: float) -> tuple[float, float]:
+    return (point[0] - origin[0]) / scale, (point[1] - origin[1]) / scale
 
 
 def _nearest_person_height(knife: Detection, people: tuple[Detection, ...]) -> float:
