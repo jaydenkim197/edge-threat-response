@@ -15,7 +15,7 @@
 
 `ca577ca`의 P430 편집본 실측은 전체 화면과 6타일 B3의 4 Hz 기준선이다. 두 구성의 2초 이내 올바른 알림은 2/5건이었고 정밀도는 전체 5/9, 타일 3/14였다. 이어서 MIX70·D1·저편향 가중치와 전체 화면+6타일을 개발 자료에서 비교했다. 새 B5는 손목 근접 단서를 선택적으로 사용하고 같은 사람–칼 관계끼리만 관측과 재경보 상태를 누적한다. [실험 결과와 한계](docs/verification.md)
 
-현재 연구 프로파일은 **D1 전체 화면+6타일, YOLO26n Pose, 관찰 기반 집기와 관찰 불확실성 이력을 적용한 B5, 4 Hz**다. 11/24 편집본은 개발 회귀 자료다. 편집 경계에서 상태를 초기화한 재생에서 두 구성의 기존 정답 5건과 영상 기준 적시 4건이 유지됐고, 관찰 불확실성 이력은 같은 시퀀스 안의 중복을 1건 줄였다. 기존 편집본의 Orin 실측은 실제 출력 적시 4/5와 정밀도 5/13(38.46%)이며 두 정확도 목표에 미달했다. 같은 프로파일의 4K 120초 실측은 NVDEC와 한 샘플 미리 읽기로 480개 슬롯을 모두 처리했으며 출력 p95는 203.67 ms였다. 원본 전체 853.154초의 검증은 `48d12f9`에 해당한다. [성능과 적용 범위](docs/verification.md)
+현재 연구 프로파일은 **D1 전체 화면+6타일, YOLO26n Pose, 관찰 기반 집기와 관찰 불확실성 이력을 적용한 B5, 4 Hz**다. 11/24 편집본과 연속 원본은 같은 촬영의 개발 자료다. 편집본의 Orin 실측은 정탐 5/5, 실제 출력 적시 4/5, 정밀도 5/13(38.46%)로 두 정확도 목표에 미달했다. 선정 구성으로 4K 원본 전체 853.154초를 NVDEC와 한 샘플 미리 읽기로 처리했다. 유효 3,413/3,413 슬롯, 벽시계 853.201초, 출력 p95 244.58 ms로 사전 지속 처리 기준을 통과했다. 편집 경계 통제 재생과 이전 `48d12f9` 장시간 실행도 별도로 기록했다. [성능과 적용 범위](docs/verification.md)
 
 ## 실행
 
@@ -30,16 +30,16 @@ python -m edge_threat_response.evaluate_cli --help
 
 설치형 CLI는 `etr-detect`(검출), `etr-run`(검출·판단·스냅샷), `etr-replay`(동일 검출 재판단), `etr-evaluate`(사건 정량 평가)다. 개발용 모듈 실행과 설치형 명령, 평가 입력 규격 및 현재 비교의 재실행 조건은 [평가 절차](docs/controlled-experiment-protocol.md)와 [검증 기록](docs/verification.md)을 따른다. `python -m unittest discover -s tests -v`로 저장소 테스트를 실행한다.
 
-Jetson에서 승인된 단일 HEVC 트랙 MP4의 측정 구간을 재실행한다. `VIDEO`에는 원본 파일 경로를 지정하고 D1 및 Pose 가중치를 검출 설정에 기록한 경로에 둔다. 하드웨어 입력은 보드의 GStreamer·PyGObject·NVIDIA 플러그인을 사용한다. [D1 검출 설정](configs/detection/p430-cctv-d1-hybrid.json) · [집기와 관찰 불확실성 이력 B5](configs/replay/p430-cctv-b5-d1-unknown-history.json)
+Jetson에서 승인된 단일 HEVC 트랙 MP4 전체를 재실행한다. `VIDEO`에는 원본 경로를 지정하고 D1 및 Pose 가중치를 검출 설정에 기록한 경로에 둔다. 하드웨어 입력은 보드의 GStreamer·PyGObject·NVIDIA 플러그인을 사용한다. [D1 검출 설정](configs/detection/p430-cctv-d1-hybrid.json) · [집기와 관찰 불확실성 이력 B5](configs/replay/p430-cctv-b5-d1-unknown-history.json)
 
 ```bash
 export PYTHONPATH=src OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 YOLO_AUTOINSTALL=false
 VIDEO=/authorized/path/P430-00-133428-134839.mp4
 .venv-orin/bin/etr-run --input "$VIDEO" --source-id p430-20261124-native \
-  --sample-hz 4 --pace-1x --from-s 60 --until-s 180 --nvdec-hevc-file --prefetch-file \
+  --sample-hz 4 --pace-1x --nvdec-hevc-file --prefetch-file \
   --detector-config configs/detection/p430-cctv-d1-hybrid.json \
   --pipeline-config configs/replay/p430-cctv-b5-d1-unknown-history.json \
-  --output-dir runs/p430-d1-b5-native-reproduction
+  --output-dir runs/p430-d1-b5-native-full-reproduction
 ```
 
 ## 기준 문서
