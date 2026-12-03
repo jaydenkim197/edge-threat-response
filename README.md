@@ -46,6 +46,7 @@ VIDEO=/authorized/path/P430-00-133428-134839.mp4
 
 | 문서 | 역할 |
 | --- | --- |
+| [팀원용 프로젝트 전체 설명서](docs/PROJECT_FULL_GUIDE_KO.md) | 최종 모델과 설정, 기획·학습·평가 근거, 실행 재현과 질의응답 |
 | [Master Project Plan](docs/project-plan.md) | 문제 정의, 연구 질문, 범위와 완료 조건 |
 | [MVP Research Specification](docs/mvp-research-specification.md) | 소지 정답과 비교 원칙, 후속 기법 선별 기준 |
 | [Architecture](docs/architecture.md) | 입력, A·B, 기록 및 평가 경로 |
